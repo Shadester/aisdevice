@@ -128,7 +128,9 @@ QMI8658 IMU  ──▶ orient.c
 |---|---|
 | `main/main.c` | Display, touch controller and LVGL bring-up |
 | `main/ais.c` | Wi-Fi, AIS feed, ship table |
-| `main/map.c` | Map rendering, pan/zoom, ship list, ship card, filter page |
+| `main/map.c` | Map screen: pan/zoom, ship list, ship card, filter page |
+| `main/view.c`, `raster.c` | Projection and the software rasterizer for the base map (no LVGL, host-tested) |
+| `main/shipinfo.c` | AIS type, status and destination text, filter categories (no ESP-IDF, host-tested) |
 | `main/filter.c` | Ship category filter, saved in flash |
 | `main/orient.c` | Touch input and auto-rotation |
 | `main/web.c` | OTA, screenshot and view endpoints |
@@ -138,6 +140,10 @@ QMI8658 IMU  ──▶ orient.c
 | `tools/mkcoast.py` | Coastline to polygon conversion (used by `region.py`) |
 | `tools/` | `ota.sh`, `screenshot.sh`, `view.sh` |
 | `CLAUDE.md` | Hardware notes, pin table, measured screen and touch orientation |
+
+## Tests
+
+`tools/test.sh` builds and runs the host tests with the system C compiler and Python, no board or ESP-IDF needed: ship type and destination formatting, the map projection, the rasterizer (it renders the San Francisco map and compares pixel hashes, so changes to the drawing code cannot silently alter the map) and the coastline pipeline in `tools/mkcoast.py`.
 
 ## Limitations
 
