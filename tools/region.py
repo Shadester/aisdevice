@@ -192,13 +192,13 @@ def main():
     if not ways:
         sys.exit("No coastline found in that box. This tool draws land against sea, so the area must include some coast.")
 
-    mkcoast.set_box(*data_box)
-    rings = mkcoast.build_rings(ways, a.tolerance)
-    ok, tested = mkcoast.selftest_generic(ways, rings)
+    box = mkcoast.Box(*data_box)
+    rings = box.build_rings(ways, a.tolerance)
+    ok, tested = box.selftest_generic(ways, rings)
     if tested >= 20 and ok < 0.6 * tested:
         sys.exit("Self-test failed: only %d of %d coastline probes came out on the right side. The data was not written." % (ok, tested))
     out = os.path.normpath(a.out)
-    mkcoast.write_outputs(rings, os.path.join(out, "coast.c"), os.path.join(out, "coast.h"), source)
+    box.write_outputs(rings, os.path.join(out, "coast.c"), os.path.join(out, "coast.h"), source)
     write_region_h(os.path.join(out, "region.h"), feed_box, name)
     pts = sum(len(r) for r in rings)
     print("Wrote %s/{coast.c,coast.h,region.h}: %d polygons, %d points (about %d KB of flash), self-test %d of %d probes."
