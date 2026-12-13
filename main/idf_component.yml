@@ -1,6 +1,6 @@
 # Exact versions, so a fresh clone builds what was tested. dependencies.lock is committed too.
 dependencies:
-  lvgl/lvgl: "==8.4.0"
+  lvgl/lvgl: "==9.6.0"
   espressif/esp_lvgl_port: "==2.9.3"
   espressif/esp_lcd_st7796: "==1.5.0"
   espressif/esp_lcd_touch_ft5x06: "==1.1.1"

@@ -36,17 +36,20 @@ static void put32(uint8_t *p, uint32_t v)
 static esp_err_t shot_get(httpd_req_t *r)
 {
     if (!authed(r)) return ESP_FAIL;
-    lv_img_dsc_t dsc;
     lvgl_port_lock(0);
-    size_t sz = lv_snapshot_buf_size_needed(lv_scr_act(), LV_IMG_CF_TRUE_COLOR);
-    void *buf = heap_caps_malloc(sz, MALLOC_CAP_SPIRAM);
-    lv_res_t res = buf ? lv_snapshot_take_to_buf(lv_scr_act(), LV_IMG_CF_TRUE_COLOR, &dsc, buf, sz) : LV_RES_INV;
+    const int w = lv_display_get_horizontal_resolution(NULL), h = lv_display_get_vertical_resolution(NULL);
+    const uint32_t stride = lv_draw_buf_width_to_stride(w, LV_COLOR_FORMAT_RGB565);
+    uint8_t *buf = heap_caps_aligned_alloc(64, stride * h, MALLOC_CAP_SPIRAM);
+    lv_draw_buf_t db;
+    lv_result_t res = LV_RESULT_INVALID;
+    if (buf && lv_draw_buf_init(&db, w, h, LV_COLOR_FORMAT_RGB565, stride, buf, stride * h) == LV_RESULT_OK)
+        res = lv_snapshot_take_to_draw_buf(lv_screen_active(), LV_COLOR_FORMAT_RGB565, &db);
     lvgl_port_unlock();
-    if (res != LV_RES_OK) {
+    if (res != LV_RESULT_OK) {
         free(buf);
         return httpd_resp_send_err(r, HTTPD_500_INTERNAL_SERVER_ERROR, "snapshot failed");
     }
-    const int w = dsc.header.w, h = dsc.header.h, row = (w * 3 + 3) & ~3, rows_per_chunk = 8;
+    const int row = (w * 3 + 3) & ~3, rows_per_chunk = 8;
     uint8_t hdr[54] = {'B', 'M'};
     put32(hdr + 2, 54 + row * h);
     put32(hdr + 10, 54);
@@ -59,17 +62,17 @@ static esp_err_t shot_get(httpd_req_t *r)
     httpd_resp_set_type(r, "image/bmp");
     httpd_resp_send_chunk(r, (char *)hdr, sizeof(hdr));
     uint8_t *out = malloc(row * rows_per_chunk);
-    const lv_color_t *px = (const lv_color_t *)dsc.data;
     for (int y = 0; y < h; y += rows_per_chunk) {
         int n = h - y < rows_per_chunk ? h - y : rows_per_chunk;
         memset(out, 0, row * n);
         for (int j = 0; j < n; j++) {
             uint8_t *o = out + j * row;
             for (int x = 0; x < w; x++, o += 3) {
-                uint32_t c = lv_color_to32(px[(y + j) * w + x]);  // handles LV_COLOR_16_SWAP
-                o[0] = c;
-                o[1] = c >> 8;
-                o[2] = c >> 16;
+                uint16_t p = ((const uint16_t *)(buf + (size_t)(y + j) * stride))[x];  // native RGB565, the port swaps bytes on flush
+                uint8_t r5 = p >> 11, g6 = (p >> 5) & 0x3f, b5 = p & 0x1f;
+                o[0] = b5 << 3 | b5 >> 2;
+                o[1] = g6 << 2 | g6 >> 4;
+                o[2] = r5 << 3 | r5 >> 2;
             }
         }
         httpd_resp_send_chunk(r, (char *)out, row * n);

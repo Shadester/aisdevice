@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-AIS ship tracker for the Waveshare ESP32-S3-Touch-LCD-3.5-C. ESP-IDF 5.5 + LVGL 8.4. Shows ships near San Francisco Bay on the 320x480 touch screen.
+AIS ship tracker for the Waveshare ESP32-S3-Touch-LCD-3.5-C. ESP-IDF 5.5 + LVGL 9.6. Shows ships near San Francisco Bay on the 320x480 touch screen.
 
 ## Project
 
@@ -76,19 +76,28 @@ Header GPIOs 9/10/11 (SD) and 17/18/21/38-42/45-48 (camera) are shared with the 
 
 V2 differences are hardware only: TF card detect, 4-layer PCB, battery reverse protection + warning LED, RF/ESD changes, PWR button pull-up. If the TF-detect pin matters, check the V2 schematic.
 
-## Screen and touch orientation (measured 2026-12-13, ESP-IDF + LVGL 8.4 in `aisdevice/`)
+## Screen and touch orientation (measured 2026-12-13, ESP-IDF in `aisdevice/`; measured on LVGL 8.4, the LVGL 9.6 port reads the same in the source but is not re-measured on the device)
 
 - Native frame: 320x480 portrait. Upright with the **USB-C port at the bottom**. Raw FT6336 touch in this frame: top-left ~(0,0), bottom-right ~(319,479). No mirroring needed for touch.
 - Display (ST7796 via `esp_lcd`): BGR element order, colour invert on, and **mirror_x = true** at the default rotation, otherwise text is mirrored left-right.
-- LVGL 8 hardware rotation (`lv_disp_set_rotation`, `sw_rotate` off): the `esp_lvgl_port` flips panel swap_xy/mirror and `lv_disp_get_hor_res/ver_res` swap. No CPU cost. `LV_DISP_ROT_NONE` = USB-C bottom, `LV_DISP_ROT_90` = USB-C on the **left** (confirmed upright), `ROT_270` = USB-C on the right and `ROT_180` = USB-C at the top (the user reported rotation correct in all four holds, 2026-12-13).
+- LVGL hardware rotation (`lv_display_set_rotation`, `sw_rotate` off): the `esp_lvgl_port` flips panel swap_xy/mirror and `lv_display_get_horizontal/vertical_resolution` swap. No CPU cost. `LV_DISPLAY_ROTATION_0` = USB-C bottom, `LV_DISPLAY_ROTATION_90` = USB-C on the **left** (confirmed upright), `_270` = USB-C on the right and `_180` = USB-C at the top (the user reported rotation correct in all four holds, 2026-12-13).
 - **Touch rotation trap:** LVGL's `indev_pointer_proc` rotates pointer coordinates itself for rotated displays and expects the native 320x480 frame. A touch driver must report raw native coordinates. Rotating in the driver too double-rotates (symptom: dragging in y moves x in landscape, taps hit the wrong spot).
 - IMU: QMI8658 at I2C `0x6B` (WHO_AM_I reg 0 = 0x05). CTRL1 0x02 = 0x40, CTRL2 0x03 = 0x06 (2 g, 125 Hz), CTRL7 0x08 = 0x01, accel XYZ int16 LE at 0x35, 16384 LSB/g. Portrait with USB-C at the bottom reads **x = -1 g**: sensor +x points toward the USB-C end. The sign of y was inferred, not measured: with the table in `aisdevice/main/orient.c` (`pick()`: x<0 NONE, x>0 180, y>0 ROT_90, y<0 ROT_270) all four orientations were reported correct by the user (portrait and USB-left checked first, the rest reported fixed later).
+
+## LVGL 9.6 port notes (from 8.4)
+
+- Pinned `lvgl/lvgl ==9.6.0` (`main/idf_component.yml`). The public headers moved to `include/lvgl/`; `src/` ones are stubs.
+- Renames: `lv_disp_*` to `lv_display_*`, `lv_btn_*` to `lv_button_*`, `lv_scr_*` to `lv_screen_*`, `lv_obj_clear_flag`/`del_async` to `remove_flag`/`delete_async`, and the deprecated flag API for `HIDDEN`/`SCROLLABLE` to `lv_obj_set_hidden`/`lv_obj_set_scrollable`.
+- Drawing: custom draw callbacks get a `lv_layer_t` (`lv_event_get_layer`); `lv_draw_polygon` is gone (ships use `lv_draw_triangle`), `lv_draw_label` takes the text in the descriptor (`text_local` copies it). Clipping a custom draw: save and restore `layer->_clip_area`.
+- Input: `lv_indev_create` + setters instead of `lv_indev_drv_t`. Colours are always 24-bit `lv_color_t`; the canvas buffer is RGB565 (`lv_color_to_u16`).
+- Screenshot: `lv_snapshot_take_to_draw_buf` into a PSRAM `lv_draw_buf_t`; pixels are native RGB565 (the port swaps bytes when flushing).
+- Touch: `esp_lcd_touch_get_data` replaces the deprecated `get_coordinates`.
 
 ## Build
 
 - Activate IDF: `. ~/esp/esp-idf-v5.5.4/export.sh`. Installed Python envs are 3.13 and 3.14 only. If the default `python3` is 3.15, export fails with "virtual environment ... not found": put a `python3` symlink to `/opt/homebrew/bin/python3.14` first on PATH.
 - `idf.py set-target esp32s3`, `idf.py build`, `idf.py -p /dev/cu.usbmodem101 flash`.
-- `sdkconfig.defaults`: 16MB QIO flash, octal PSRAM 80MHz, USB-Serial/JTAG console, two 4MB OTA app slots (`partitions.csv`), app rollback, `CONFIG_LV_COLOR_16_SWAP=y`. Delete `sdkconfig` after editing the defaults, then reconfigure.
+- `sdkconfig.defaults`: 16MB QIO flash, octal PSRAM 80MHz, USB-Serial/JTAG console, two 4MB OTA app slots (`partitions.csv`), app rollback, `CONFIG_LV_USE_CLIB_MALLOC=y` (LVGL 9's builtin 64 KB pool is too small), `CONFIG_LV_COLOR_DEPTH_16=y`, LVGL 9 has no `LV_COLOR_16_SWAP`: `swap_bytes` in the `esp_lvgl_port` display flags. Delete `sdkconfig` after editing the defaults, then reconfigure.
 - Upload fails? Hold BOOT, tap RESET.
 
 ## Stock firmware backup

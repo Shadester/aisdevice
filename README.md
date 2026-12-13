@@ -2,7 +2,7 @@
 
 A pocket-sized live ship map for the **Waveshare ESP32-S3-Touch-LCD-3.5-C**. It shows vessels moving around San Francisco Bay on a 3.5" touch screen, on a map drawn on the device from OpenStreetMap coastline data. Tap a ship to see what it is, where it is going, and scan a QR code to open its page with photos on VesselFinder.
 
-Built with ESP-IDF 5.5 and LVGL 8.4. No phone, PC or cloud account is needed after setup, only Wi-Fi.
+Built with ESP-IDF 5.5 and LVGL 9.6. No phone, PC or cloud account is needed after setup, only Wi-Fi.
 
 | Overview | Tap a ship | Zoomed in |
 |:---:|:---:|:---:|

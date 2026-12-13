@@ -1,4 +1,4 @@
-// Waveshare ESP32-S3-Touch-LCD-3.5-C bring-up: ST7796 + FT6336 + LVGL 8.4.
+// Waveshare ESP32-S3-Touch-LCD-3.5-C bring-up: ST7796 + FT6336 + LVGL 9.6.
 // Pins from CLAUDE.md (verified against the vendor Arduino demo, not the schematic).
 #include "driver/gpio.h"
 #include "driver/i2c_master.h"
@@ -106,9 +106,9 @@ void app_main(void)
     ESP_ERROR_CHECK(lvgl_port_init(&lvgl_cfg));
     lvgl_port_display_cfg_t disp_cfg = {
         .io_handle = io, .panel_handle = panel, .buffer_size = LCD_W * 40, .double_buffer = true,
-        .hres = LCD_W, .vres = LCD_H, .rotation = {.mirror_x = true}, .flags = {.buff_dma = true},
+        .hres = LCD_W, .vres = LCD_H, .rotation = {.mirror_x = true}, .flags = {.buff_dma = true, .swap_bytes = true},  // LVGL 9 has no LV_COLOR_16_SWAP: the port swaps bytes on flush
     };
-    lv_disp_t *disp = lvgl_port_add_disp(&disp_cfg);
+    lv_display_t *disp = lvgl_port_add_disp(&disp_cfg);
 
     lvgl_port_lock(0);
     orient_start(disp, tp, i2c_bus);  // own touch driver: rotation-aware
