@@ -3,7 +3,6 @@ build/
 managed_components/
 sdkconfig
 sdkconfig.old
-dependencies.lock
 main/secrets.h
 screenshot.png
 screenshot.png.bmp
