@@ -49,6 +49,8 @@ int filter_cat(const ship_t *s)
     return 8;  // other and not yet known (type arrives with the static data)
 }
 
+uint16_t filter_mask(void) { return mask; }
+
 bool filter_cat_on(int cat) { return mask >> cat & 1; }
 
 void filter_cat_set(int cat, bool on)

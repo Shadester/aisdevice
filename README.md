@@ -6,9 +6,15 @@ Built with ESP-IDF 5.5 and LVGL 8.4. No phone, PC or cloud account is needed aft
 
 | Overview | Tap a ship | Zoomed in |
 |:---:|:---:|:---:|
-| ![Bay overview](docs/map.png) | ![Ship card with QR code](docs/card.png) | ![Zoomed to the San Francisco waterfront](docs/zoom.png) |
+| ![Bay overview](docs/landscape-map.png) | ![Ship card with QR code](docs/landscape-card.png) | ![Zoomed to the San Francisco waterfront](docs/landscape-zoom.png) |
 
-*Screenshots are taken from the running device with `tools/screenshot.sh`.*
+Show only the ships you care about, here cargo ships. The filter page, the map and the ship list all follow it, and it works in portrait as well as landscape:
+
+| Filter | Map | List |
+|:---:|:---:|:---:|
+| ![Filter page with only cargo ships switched on](docs/portrait-filter-cargo.png) | ![Map showing 14 of 258 ships](docs/portrait-map-cargo.png) | ![Ship list with the 14 cargo ships](docs/portrait-list-cargo.png) |
+
+*Screenshots are taken from the running device with `tools/screenshot.sh`. [More screenshots](docs/screenshots.md).*
 
 ## Features
 

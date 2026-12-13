@@ -107,7 +107,7 @@ static esp_err_t view_get(httpd_req_t *r)
     return httpd_resp_sendstr(r, buf);
 }
 
-// Debug: GET /page?name=filter|list|map and GET /filter?cat=N&on=0|1 (cat=moving for the moving-only switch).
+// Debug: GET /page?name=filter|list|map, GET /filter (current mask) and GET /filter?cat=N&on=0|1 (cat=moving for the moving-only switch).
 static esp_err_t page_get(httpd_req_t *r)
 {
     if (!authed(r)) return ESP_FAIL;
@@ -124,7 +124,11 @@ static esp_err_t filter_get(httpd_req_t *r)
 {
     if (!authed(r)) return ESP_FAIL;
     char q[48], c[16], o[8];
-    if (httpd_req_get_url_query_str(r, q, sizeof(q)) != ESP_OK || httpd_query_key_value(q, "cat", c, sizeof(c)) != ESP_OK ||
+    if (httpd_req_get_url_query_str(r, q, sizeof(q)) != ESP_OK) {  // no query: report the current mask
+        snprintf(q, sizeof(q), "{\"mask\":%u}\n", filter_mask());
+        return httpd_resp_sendstr(r, q);
+    }
+    if (httpd_query_key_value(q, "cat", c, sizeof(c)) != ESP_OK ||
         httpd_query_key_value(q, "on", o, sizeof(o)) != ESP_OK)
         return httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, "need ?cat=N|moving&on=0|1");
     lvgl_port_lock(0);
