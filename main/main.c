@@ -15,7 +15,8 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "lvgl.h"
-#include "ais.h"
+#include "net.h"
+#include "ships.h"
 #include "map.h"
 #include "orient.h"
 
@@ -68,7 +69,7 @@ void app_main(void)
         nvs = nvs_flash_init();
     }
     ESP_ERROR_CHECK(nvs);
-    ais_init();  // before the UI exists: it reads the ship table
+    ships_init();  // before the UI exists: it reads the ship table
     i2c_master_bus_config_t bus_cfg = {
         .i2c_port = I2C_NUM_0, .sda_io_num = PIN_SDA, .scl_io_num = PIN_SCL,
         .clk_source = I2C_CLK_SRC_DEFAULT, .glitch_ignore_cnt = 7, .flags.enable_internal_pullup = true,
@@ -124,7 +125,7 @@ void app_main(void)
     lvgl_port_unlock();
     ESP_LOGI(TAG, "up");
 
-    ais_start();
+    net_start();
     // Rollback guard: a new OTA image must survive 15 s before it is kept.
     static esp_timer_handle_t valid_timer;
     const esp_timer_create_args_t targs = {.callback = mark_valid, .name = "valid"};

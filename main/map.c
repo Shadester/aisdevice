@@ -5,7 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "ais.h"
+#include "ships.h"
 #include "lvgl.h"
 #include "mem.h"
 #include "filter.h"
@@ -71,7 +71,7 @@ static void show_info(const ship_t *s)
 // it must not take its own snapshot: that cost a mutex lock and a 40 KB copy per strip, and the strips could disagree.
 static void refresh_ships(void)
 {
-    snap_n = filter_apply(snap, ais_snapshot(snap, MAX_SHIPS));
+    snap_n = filter_apply(snap, ships_snapshot(snap, MAX_SHIPS));
     lv_obj_invalidate(ov);
 }
 
@@ -195,8 +195,8 @@ static void status_cb(lv_timer_t *t)
 {
     char buf[40];
     refresh_ships();
-    if (filter_active()) snprintf(buf, sizeof(buf), "%d of %d ships  %.1fx", snap_n, ais_ship_count(), exp2f(V.zf));
-    else snprintf(buf, sizeof(buf), "%d ships  %.1fx", ais_ship_count(), exp2f(V.zf));
+    if (filter_active()) snprintf(buf, sizeof(buf), "%d of %d ships  %.1fx", snap_n, ships_count(), exp2f(V.zf));
+    else snprintf(buf, sizeof(buf), "%d ships  %.1fx", ships_count(), exp2f(V.zf));
     lv_label_set_text(status, buf);
 }
 
@@ -316,7 +316,7 @@ static void lst_event(lv_event_t *e)
 
 static void list_cb(lv_event_t *e)
 {
-    snap_n = filter_apply(snap, ais_snapshot(snap, MAX_SHIPS));
+    snap_n = filter_apply(snap, ships_snapshot(snap, MAX_SHIPS));
     qsort(snap, snap_n, sizeof(ship_t), cmp_ship);
     lst_off = 0;
     list_scr = lv_obj_create(NULL);
@@ -401,7 +401,7 @@ static lv_obj_t *flt_row(lv_obj_t *parent, const char *text, int id, bool on)
 static void filter_cb(lv_event_t *e)
 {
     int counts[FILTER_CATS] = {0};  // how many ships of each kind are around right now (unfiltered)
-    int n = ais_snapshot(snap, MAX_SHIPS);
+    int n = ships_snapshot(snap, MAX_SHIPS);
     for (int i = 0; i < n; i++) counts[ship_cat(snap[i].type)]++;
     flt_scr = lv_obj_create(NULL);
     lv_obj_t *back = lv_button_create(flt_scr);
@@ -454,7 +454,7 @@ bool map_select(uint32_t mmsi)
         lv_obj_invalidate(ov);
         return true;
     }
-    snap_n = filter_apply(snap, ais_snapshot(snap, MAX_SHIPS));
+    snap_n = filter_apply(snap, ships_snapshot(snap, MAX_SHIPS));
     for (int i = 0; i < snap_n; i++) {
         if (snap[i].mmsi != mmsi) continue;
         selected = mmsi;

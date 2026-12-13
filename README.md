@@ -113,7 +113,7 @@ It looks the place up on OpenStreetMap, downloads the coastline from Overpass, b
 ## How it works
 
 ```
-Open Waters AIS ──websocket + REST──▶ ais.c ──ship table (PSRAM)──▶ map.c ──▶ LVGL ──▶ ST7796
+Open Waters AIS ──websocket + REST──▶ feed.c ──ship table (PSRAM)──▶ map.c ──▶ LVGL ──▶ ST7796
    (JSON)                              Wi-Fi, parsing                 canvas + overlay   display
                                                                       ▲
 FT6336 touch ──▶ orient.c (LVGL input, rotation) ─────────────────────┘
@@ -127,7 +127,9 @@ QMI8658 IMU  ──▶ orient.c
 | Path | Purpose |
 |---|---|
 | `main/main.c` | Display, touch controller and LVGL bring-up |
-| `main/ais.c` | Wi-Fi, AIS feed, ship table |
+| `main/net.c` | Wi-Fi with backoff reconnect, starts web server and feed |
+| `main/feed.c` | Open Waters websocket + REST snapshot, JSON parsing |
+| `main/ships.c` | Ship table in PSRAM, lock, upsert, snapshot |
 | `main/map.c` | Map screen: pan/zoom, ship list, ship card, filter page |
 | `main/view.c`, `raster.c` | Projection and the software rasterizer for the base map (no LVGL, host-tested) |
 | `main/shipinfo.c` | AIS type, status and destination text, filter categories (no ESP-IDF, host-tested) |

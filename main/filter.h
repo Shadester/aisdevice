@@ -1,7 +1,7 @@
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
-#include "ais.h"
+#include "ships.h"
 #include "shipinfo.h"
 
 // Which ship categories are shown on the map and in the list. Stored in NVS, so it survives reboots.
