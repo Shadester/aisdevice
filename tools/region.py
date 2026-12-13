@@ -1,0 +1,210 @@
+#!/usr/bin/env python3
+"""Set up the map for any area with one command (Python 3 standard library only).
+
+    tools/region.py "Gothenburg, Sweden"                 # look the place up, download the coastline, write the files
+    tools/region.py --center 57.70 11.97 --radius 50      # same with explicit coordinates
+    tools/region.py --dry-run "Oslo"                      # show the boxes and how many ships the feed has there
+
+It writes main/coast.c, main/coast.h (land polygons) and main/region.h (AIS feed box, longitude squeeze, default
+views). Then rebuild and flash. Data (c) OpenStreetMap contributors, ODbL. The place lookup uses OSM Nominatim.
+
+If the Overpass servers refuse you (they ban abusive networks), export the coastline in a browser instead
+(the script prints the query), then pass the file with --geojson and the same --bbox.
+"""
+import argparse
+import json
+import math
+import os
+import sys
+import time
+import urllib.parse
+import urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import mkcoast  # noqa: E402
+
+UA = "aisdevice-region-tool (https://github.com/Shadester/aisdevice)"
+# Overpass bans generic user agents (curl, python-urllib), hence the identifying UA above. Some mirrors answer 200 with an HTML
+# error page when busy; fetch_coast() treats anything that is not Overpass JSON as a failure and moves on.
+OVERPASS = ["https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter",
+            "https://overpass.private.coffee/api/interpreter"]
+NATURAL_EARTH = "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_10m_coastline.geojson"
+SRC_OSM = "OpenStreetMap coastline (ODbL, (c) OpenStreetMap contributors)"
+SRC_NE = "Natural Earth 1:10m coastline (public domain, coarse: about 1 km accuracy)"
+KM_PER_DEG = 111.32
+
+
+def http(url, data=None, timeout=60):
+    req = urllib.request.Request(url, data=data, headers={"User-Agent": UA})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read().decode("utf-8", "replace")
+
+
+def geocode(place):
+    q = urllib.parse.urlencode({"q": place, "format": "json", "limit": 1})
+    res = json.loads(http("https://nominatim.openstreetmap.org/search?" + q))
+    if not res:
+        sys.exit("Could not find '%s'. Try a more specific name or use --center LAT LON." % place)
+    return float(res[0]["lat"]), float(res[0]["lon"]), res[0]["display_name"]
+
+
+def box_around(lat, lon, half_km):
+    dlat = half_km / KM_PER_DEG
+    dlon = half_km / (KM_PER_DEG * math.cos(math.radians(lat)))
+    return (round(lat - dlat, 3), round(lon - dlon, 3), round(lat + dlat, 3), round(lon + dlon, 3))  # S W N E
+
+
+def overpass_query(box):
+    return '[out:json][timeout:180];\nway["natural"="coastline"](%s,%s,%s,%s);\nout geom;' % box
+
+
+def fetch_coast(box):
+    q = urllib.parse.urlencode({"data": overpass_query(box)}).encode()
+    for url in OVERPASS:
+        for attempt in (1, 2):  # a busy server often answers 502/504 once and succeeds a moment later
+            try:
+                print("  asking %s ..." % url.split("/")[2], flush=True)
+                els = json.loads(http(url, q, timeout=200))["elements"]
+                return [[(p["lon"], p["lat"]) for p in e["geometry"]] for e in els if e.get("geometry")]
+            except Exception as ex:
+                print("  failed: %s" % str(ex)[:100])
+                time.sleep(3 * attempt)
+    return None
+
+
+def fetch_natural_earth(box):
+    """Offline-quality fallback: the world coastline at 1:10 million (about 10 MB download, no server limits). Coarse: islands
+    and harbours are missing or crude, but it draws a recognisable map for any coast. Same orientation (land on the left)."""
+    print("  downloading Natural Earth 1:10m coastline (about 10 MB) ...", flush=True)
+    s, w, n, e = box
+    ways = []
+    for f in json.loads(http(NATURAL_EARTH, timeout=300))["features"]:
+        g = f["geometry"]
+        for line in (g["coordinates"] if g["type"] == "MultiLineString" else [g["coordinates"]]):
+            if any(w - 0.3 <= p[0] <= e + 0.3 and s - 0.3 <= p[1] <= n + 0.3 for p in line):
+                ways.append([tuple(p) for p in line])
+    return ways
+
+
+def vessels_in(box):
+    try:
+        url = "https://ais.openwaters.io/v1/vessels?bbox=%s,%s,%s,%s&max_age=30m" % box
+        return len(json.loads(http(url, timeout=30)).get("features", []))
+    except Exception as ex:
+        print("  coverage check failed: %s" % str(ex)[:100])
+        return None
+
+
+def write_region_h(path, feed, name):
+    s, w, n, e = feed
+    lat, lon = (s + n) / 2, (w + e) / 2
+    cos = math.cos(math.radians(lat))
+    fh, fw = n - s, e - w
+    portrait = min(480 / fh, 320 / (fw * cos))   # px/deg that shows the whole feed box
+    landscape = min(320 / fh, 480 / (fw * cos))
+    with open(path, "w") as f:
+        f.write("""#pragma once
+// Generated by tools/region.py for: %s
+// Everything specific to the area on the map. Run tools/region.py again to change area; the default views below can be
+// hand-tuned (pan and zoom on the device, read the view with tools/view.sh).
+
+// AIS feed box (Open Waters order: south, west, north, east, degrees). Used for the websocket subscription and the REST snapshot.
+#define FEED_S %s
+#define FEED_W %s
+#define FEED_N %s
+#define FEED_E %s
+
+#define COS_LAT %.3ff  // cos(latitude of the region centre): equirectangular longitude squeeze
+
+// Default map view per orientation: centre and scale (px per degree latitude).
+#define PORTRAIT_LAT %.4ff
+#define PORTRAIT_LON %.4ff
+#define PORTRAIT_SCALE %.1ff
+#define LANDSCAPE_LAT %.4ff
+#define LANDSCAPE_LON %.4ff
+#define LANDSCAPE_SCALE %.1ff
+""" % (name, s, w, n, e, cos, lat, lon, portrait, lat, lon, landscape))
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("place", nargs="?", help="place name, looked up on OSM Nominatim")
+    ap.add_argument("--center", nargs=2, type=float, metavar=("LAT", "LON"), help="centre instead of a place name")
+    ap.add_argument("--radius", type=float, default=70, help="half-size of the coastline data box in km (default 70)")
+    ap.add_argument("--feed-radius", type=float, default=28, help="half-size of the AIS feed box in km (default 28)")
+    ap.add_argument("--bbox", nargs=4, type=float, metavar=("S", "W", "N", "E"), help="explicit coastline data box")
+    ap.add_argument("--feed-bbox", nargs=4, type=float, metavar=("S", "W", "N", "E"), help="explicit AIS feed box")
+    ap.add_argument("--source", choices=("auto", "overpass", "natural-earth"), default="auto",
+                    help="coastline source: OpenStreetMap via Overpass (detailed), Natural Earth (coarse, no server needed), "
+                         "or auto = Overpass, falling back to Natural Earth if no server answers")
+    ap.add_argument("--geojson", help="use this Overpass Turbo GeoJSON export instead of downloading (needs --bbox = its query box)")
+    ap.add_argument("--tolerance", type=float, default=0.0002, help="simplification in degrees (default 0.0002, about 22 m)")
+    ap.add_argument("--out", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "main"))
+    ap.add_argument("--dry-run", action="store_true", help="only show the boxes and the ship count, write nothing")
+    a = ap.parse_args()
+
+    name = a.place or ""
+    if a.bbox:
+        data_box = tuple(a.bbox)
+        center = ((data_box[0] + data_box[2]) / 2, (data_box[1] + data_box[3]) / 2)
+    elif a.center or a.place:
+        if a.center:
+            center = tuple(a.center)
+            name = name or "%.4f, %.4f" % center
+        else:
+            lat, lon, name = geocode(a.place)
+            center = (lat, lon)
+        data_box = box_around(*center, a.radius)
+    else:
+        ap.error("give a place name, --center LAT LON or --bbox S W N E")
+    feed_box = tuple(a.feed_bbox) if a.feed_bbox else box_around(*center, a.feed_radius)
+    if not name:
+        name = "box %s" % (data_box,)
+    if not (data_box[0] <= feed_box[0] and data_box[1] <= feed_box[1] and feed_box[2] <= data_box[2] and feed_box[3] <= data_box[3]):
+        sys.exit("The AIS feed box must lie inside the coastline data box.")
+
+    print("Area: %s\n  coastline data box (S W N E): %s\n  AIS feed box      (S W N E): %s" % (name, data_box, feed_box))
+    if (data_box[2] - data_box[0]) * (data_box[3] - data_box[1]) > 4:
+        print("  warning: that is a large box; expect lots of polygon points, long redraws and a big binary")
+    n = vessels_in(feed_box)
+    if n is not None:
+        print("  Open Waters AIS: %d vessels seen in the feed box in the last 30 minutes%s" % (n, "" if n else "  <-- no coverage here?"))
+    if a.dry_run:
+        return
+
+    source = SRC_OSM
+    if a.geojson:
+        ways = mkcoast.ways_from_geojson(json.load(open(a.geojson))["features"])
+    else:
+        ways = None
+        if a.source in ("auto", "overpass"):
+            print("Downloading the coastline from OpenStreetMap (Overpass) ...")
+            ways = fetch_coast(data_box)
+        if ways is None:
+            if a.source == "overpass":
+                sys.exit("\nNo Overpass server answered. Run this query at https://overpass-turbo.eu (settings: pick another server),\n"
+                         "export it as GeoJSON, and run this again with  --geojson FILE --bbox %s %s %s %s\n\n%s"
+                         % (*data_box, overpass_query(data_box)))
+            print("No Overpass server answered, using Natural Earth instead (coarse, see --help)." if a.source == "auto"
+                  else "Using Natural Earth (coarse, see --help).")
+            ways, source = fetch_natural_earth(data_box), SRC_NE
+            a.tolerance = max(a.tolerance, 0.0005)
+    if not ways:
+        sys.exit("No coastline found in that box. This tool draws land against sea, so the area must include some coast.")
+
+    mkcoast.set_box(*data_box)
+    rings = mkcoast.build_rings(ways, a.tolerance)
+    ok, tested = mkcoast.selftest_generic(ways, rings)
+    if tested >= 20 and ok < 0.6 * tested:
+        sys.exit("Self-test failed: only %d of %d coastline probes came out on the right side. The data was not written." % (ok, tested))
+    out = os.path.normpath(a.out)
+    mkcoast.write_outputs(rings, os.path.join(out, "coast.c"), os.path.join(out, "coast.h"), source)
+    write_region_h(os.path.join(out, "region.h"), feed_box, name)
+    pts = sum(len(r) for r in rings)
+    print("Wrote %s/{coast.c,coast.h,region.h}: %d polygons, %d points (about %d KB of flash), self-test %d of %d probes."
+          % (out, len(rings), pts, pts * 8 // 1024, ok, tested))
+    print("Next: idf.py build, then flash (idf.py -p PORT flash) or tools/ota.sh <ip>.")
+
+
+if __name__ == "__main__":
+    main()

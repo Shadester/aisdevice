@@ -11,6 +11,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "lvgl.h"
+#include "filter.h"
 #include "map.h"
 #include "mdns.h"
 #include "secrets.h"
@@ -106,6 +107,33 @@ static esp_err_t view_get(httpd_req_t *r)
     return httpd_resp_sendstr(r, buf);
 }
 
+// Debug: GET /page?name=filter|list|map and GET /filter?cat=N&on=0|1 (cat=moving for the moving-only switch).
+static esp_err_t page_get(httpd_req_t *r)
+{
+    if (!authed(r)) return ESP_FAIL;
+    char q[48], v[24];
+    if (httpd_req_get_url_query_str(r, q, sizeof(q)) != ESP_OK || httpd_query_key_value(q, "name", v, sizeof(v)) != ESP_OK)
+        return httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, "need ?name=");
+    lvgl_port_lock(0);
+    bool ok = map_page(v);
+    lvgl_port_unlock();
+    return httpd_resp_sendstr(r, ok ? "ok\n" : "unknown page\n");
+}
+
+static esp_err_t filter_get(httpd_req_t *r)
+{
+    if (!authed(r)) return ESP_FAIL;
+    char q[48], c[16], o[8];
+    if (httpd_req_get_url_query_str(r, q, sizeof(q)) != ESP_OK || httpd_query_key_value(q, "cat", c, sizeof(c)) != ESP_OK ||
+        httpd_query_key_value(q, "on", o, sizeof(o)) != ESP_OK)
+        return httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, "need ?cat=N|moving&on=0|1");
+    lvgl_port_lock(0);
+    if (!strcmp(c, "moving")) filter_moving_only_set(o[0] == '1');
+    else if (atoi(c) >= 0 && atoi(c) < FILTER_CATS) filter_cat_set(atoi(c), o[0] == '1');
+    lvgl_port_unlock();
+    return httpd_resp_sendstr(r, filter_active() ? "filter active\n" : "all shown\n");
+}
+
 static esp_err_t ota_post(httpd_req_t *r)
 {
     if (!authed(r)) return ESP_FAIL;
@@ -141,7 +169,7 @@ void web_start(void)
 {
     httpd_handle_t srv;
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
-    cfg.max_uri_handlers = 8;
+    cfg.max_uri_handlers = 12;
     cfg.stack_size = 8192;
     ESP_ERROR_CHECK(httpd_start(&srv, &cfg));
     const httpd_uri_t shot = {.uri = "/screenshot", .method = HTTP_GET, .handler = shot_get};
@@ -151,7 +179,11 @@ void web_start(void)
     httpd_register_uri_handler(srv, &ota);
     const httpd_uri_t view = {.uri = "/view", .method = HTTP_GET, .handler = view_get};
     httpd_register_uri_handler(srv, &sel);
+    const httpd_uri_t page = {.uri = "/page", .method = HTTP_GET, .handler = page_get};
+    const httpd_uri_t flt = {.uri = "/filter", .method = HTTP_GET, .handler = filter_get};
     httpd_register_uri_handler(srv, &view);
+    httpd_register_uri_handler(srv, &page);
+    httpd_register_uri_handler(srv, &flt);
     ESP_ERROR_CHECK(mdns_init());
     mdns_hostname_set("aisdevice");
     mdns_service_add(NULL, "_http", "_tcp", 80, NULL, 0);

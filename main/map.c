@@ -8,6 +8,7 @@
 #include <string.h>
 #include "ais.h"
 #include "lvgl.h"
+#include "filter.h"
 #include "orient.h"
 #include "region.h"
 #include "coast.h"
@@ -21,10 +22,10 @@
 #define ZOOM_MAX 3     // zoom steps above the fit-to-data scale: 1x, 2x, 4x, 8x
 #define TAP_RADIUS 28
 #define DRAG_PX 10
-#define MAX_CROSS 128  // polygon edge crossings kept per scanline
+#define MAX_CROSS 255  // polygon edge crossings kept per scanline (uint8 counter; archipelagos cross many islands per row)
 #define MAX_DIM 480
 
-static lv_obj_t *scr, *canvas, *ov, *info, *info_lbl, *qr, *status, *btn_plus, *btn_minus, *btn_list, *list_scr;
+static lv_obj_t *scr, *canvas, *ov, *info, *info_lbl, *qr, *status, *btn_plus, *btn_minus, *btn_list, *btn_filter, *filter_icon, *list_scr, *flt_scr;
 static lv_color_t *cbuf;  // PSRAM, W*H pixels
 static int16_t *cross;    // PSRAM, MAX_DIM * MAX_CROSS
 static uint8_t *ccnt;
@@ -217,7 +218,7 @@ static void show_info(const ship_t *s)
 static void ov_draw(lv_event_t *e)
 {
     lv_draw_ctx_t *ctx = lv_event_get_draw_ctx(e);
-    snap_n = ais_snapshot(snap, MAX_SHIPS);
+    snap_n = filter_apply(snap, ais_snapshot(snap, MAX_SHIPS));
     lv_draw_rect_dsc_t rect;
     lv_draw_rect_dsc_init(&rect);
     for (int i = 0; i < snap_n; i++) {
@@ -328,8 +329,9 @@ static void zoom_cb(lv_event_t *e)
 
 static void status_cb(lv_timer_t *t)
 {
-    char buf[32];
-    snprintf(buf, sizeof(buf), "%d ships  %.1fx", ais_ship_count(), exp2f(zf));
+    char buf[40];
+    if (filter_active()) snprintf(buf, sizeof(buf), "%d of %d ships  %.1fx", snap_n, ais_ship_count(), exp2f(zf));
+    else snprintf(buf, sizeof(buf), "%d ships  %.1fx", ais_ship_count(), exp2f(zf));
     lv_label_set_text(status, buf);
     lv_obj_invalidate(ov);
 }
@@ -437,7 +439,7 @@ static void lst_event(lv_event_t *e)
 
 static void list_cb(lv_event_t *e)
 {
-    snap_n = ais_snapshot(snap, MAX_SHIPS);
+    snap_n = filter_apply(snap, ais_snapshot(snap, MAX_SHIPS));
     qsort(snap, snap_n, sizeof(ship_t), cmp_ship);
     lst_off = 0;
     list_scr = lv_obj_create(NULL);
@@ -461,6 +463,100 @@ static void list_cb(lv_event_t *e)
     lv_scr_load(list_scr);
 }
 
+// ---- filter page ----
+static lv_obj_t *flt_sw[FILTER_CATS + 1];  // [FILTER_CATS] = "moving only"
+
+static void flt_close(void)
+{
+    if (!flt_scr) return;
+    lv_scr_load(scr);
+    lv_obj_del_async(flt_scr);
+    flt_scr = NULL;
+    lv_obj_invalidate(ov);
+}
+
+static void flt_back_cb(lv_event_t *e) { flt_close(); }
+
+static void flt_changed(void)
+{
+    selected = 0;  // the selected ship may have been hidden
+    lv_obj_add_flag(info, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void flt_switch_cb(lv_event_t *e)
+{
+    int id = (int)(intptr_t)lv_event_get_user_data(e);
+    bool on = lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED);
+    if (id == FILTER_CATS) filter_moving_only_set(on);
+    else filter_cat_set(id, on);
+    flt_changed();
+}
+
+static void flt_all_cb(lv_event_t *e)  // "All" shows every category, "None" hides every category
+{
+    bool on = lv_event_get_user_data(e) != NULL;
+    for (int i = 0; i < FILTER_CATS; i++) {
+        filter_cat_set(i, on);
+        if (on) lv_obj_add_state(flt_sw[i], LV_STATE_CHECKED);
+        else lv_obj_clear_state(flt_sw[i], LV_STATE_CHECKED);
+    }
+    flt_changed();
+}
+
+static lv_obj_t *flt_row(lv_obj_t *parent, const char *text, int id, bool on)
+{
+    lv_obj_t *row = lv_obj_create(parent);
+    lv_obj_set_size(row, lv_pct(100), 42);
+    lv_obj_set_style_border_width(row, 0, 0);
+    lv_obj_set_style_bg_opa(row, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_pad_all(row, 4, 0);
+    lv_obj_clear_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_label_set_text(lv_label_create(row), text);
+    lv_obj_t *sw = lv_switch_create(row);
+    if (on) lv_obj_add_state(sw, LV_STATE_CHECKED);
+    lv_obj_add_event_cb(sw, flt_switch_cb, LV_EVENT_VALUE_CHANGED, (void *)(intptr_t)id);
+    flt_sw[id] = sw;
+    return row;
+}
+
+static void filter_cb(lv_event_t *e)
+{
+    int counts[FILTER_CATS] = {0};  // how many ships of each kind are around right now (unfiltered)
+    int n = ais_snapshot(snap, MAX_SHIPS);
+    for (int i = 0; i < n; i++) counts[filter_cat(&snap[i])]++;
+    flt_scr = lv_obj_create(NULL);
+    lv_obj_t *back = lv_btn_create(flt_scr);
+    lv_obj_set_size(back, 90, 40);
+    lv_obj_align(back, LV_ALIGN_TOP_LEFT, 4, 4);
+    lv_obj_add_event_cb(back, flt_back_cb, LV_EVENT_CLICKED, NULL);
+    lv_label_set_text(lv_label_create(back), LV_SYMBOL_LEFT " Map");
+    lv_obj_t *none = lv_btn_create(flt_scr);
+    lv_obj_set_size(none, 64, 40);
+    lv_obj_align(none, LV_ALIGN_TOP_RIGHT, -4, 4);
+    lv_obj_add_event_cb(none, flt_all_cb, LV_EVENT_CLICKED, NULL);
+    lv_label_set_text(lv_label_create(none), "None");
+    lv_obj_t *all = lv_btn_create(flt_scr);
+    lv_obj_set_size(all, 56, 40);
+    lv_obj_align(all, LV_ALIGN_TOP_RIGHT, -72, 4);
+    lv_obj_add_event_cb(all, flt_all_cb, LV_EVENT_CLICKED, (void *)1);
+    lv_label_set_text(lv_label_create(all), "All");
+    lv_obj_t *col = lv_obj_create(flt_scr);  // scrolls in landscape
+    lv_obj_set_size(col, lv_pct(100), H - 52);
+    lv_obj_align(col, LV_ALIGN_BOTTOM_MID, 0, 0);
+    lv_obj_set_style_border_width(col, 0, 0);
+    lv_obj_set_style_pad_all(col, 8, 0);
+    lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
+    for (int i = 0; i < FILTER_CATS; i++) {
+        char buf[48];
+        snprintf(buf, sizeof(buf), "%s  (%d)", filter_cat_name[i], counts[i]);
+        flt_row(col, buf, i, filter_cat_on(i));
+    }
+    flt_row(col, "Moving ships only", FILTER_CATS, filter_moving_only());
+    lv_scr_load(flt_scr);
+}
+
 static lv_obj_t *button(const char *symbol, lv_event_cb_t cb, void *ud)
 {
     lv_obj_t *b = lv_btn_create(scr);
@@ -481,7 +577,7 @@ bool map_select(uint32_t mmsi)
         lv_obj_invalidate(ov);
         return true;
     }
-    snap_n = ais_snapshot(snap, MAX_SHIPS);
+    snap_n = filter_apply(snap, ais_snapshot(snap, MAX_SHIPS));
     for (int i = 0; i < snap_n; i++) {
         if (snap[i].mmsi != mmsi) continue;
         selected = mmsi;
@@ -490,6 +586,22 @@ bool map_select(uint32_t mmsi)
         return true;
     }
     return false;
+}
+
+// Debug hook (web.c GET /page?name=filter|list|map): open a page so a screenshot can show it. LVGL lock held.
+bool map_page(const char *name)
+{
+    if (!strcmp(name, "filter")) {
+        if (!flt_scr) filter_cb(NULL);
+    } else if (!strcmp(name, "list")) {
+        if (!list_scr) list_cb(NULL);
+    } else if (!strcmp(name, "map")) {
+        close_list();
+        flt_close();
+    } else {
+        return false;
+    }
+    return true;
 }
 
 // Debug hook (web.c GET /view): the current view, to read back a hand-adjusted view and hardcode it as the default.
@@ -515,6 +627,7 @@ void map_set_view(float lat, float lon, float zoom)
 void map_relayout(void)
 {
     close_list();  // its layout is fixed to the old size
+    flt_close();
     W = lv_disp_get_hor_res(NULL);
     H = lv_disp_get_ver_res(NULL);
     lv_canvas_set_buffer(canvas, cbuf, W, H, LV_IMG_CF_TRUE_COLOR);
@@ -523,6 +636,7 @@ void map_relayout(void)
     lv_obj_set_pos(btn_plus, W - 52, 8);
     lv_obj_set_pos(btn_minus, W - 52, 58);
     lv_obj_set_pos(btn_list, W - 52, 108);
+    lv_obj_set_pos(btn_filter, W - 52, H - 52);
     // Hand-picked default views, read back from the device with tools/view.sh (2026-12-13). Stored as an absolute scale
     // so they do not change when the coastline data (and with it the fit-to-data zoom) grows.
     float want;
@@ -544,6 +658,7 @@ void map_relayout(void)
 
 void map_create(void)
 {
+    filter_load();
     cbuf = heap_caps_malloc(MAX_DIM * 320 * sizeof(lv_color_t), MALLOC_CAP_SPIRAM);
     cross = heap_caps_malloc(MAX_DIM * MAX_CROSS * sizeof(int16_t), MALLOC_CAP_SPIRAM);
     ccnt = heap_caps_malloc(MAX_DIM, MALLOC_CAP_SPIRAM);
@@ -567,6 +682,16 @@ void map_create(void)
     btn_plus = button(LV_SYMBOL_PLUS, zoom_cb, (void *)1);
     btn_minus = button(LV_SYMBOL_MINUS, zoom_cb, NULL);
     btn_list = button(LV_SYMBOL_LIST, list_cb, NULL);
+    btn_filter = lv_btn_create(scr);  // just the cogwheel, no button background; bottom right
+    lv_obj_set_size(btn_filter, 44, 44);
+    lv_obj_set_style_bg_opa(btn_filter, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_shadow_width(btn_filter, 0, 0);
+    lv_obj_add_event_cb(btn_filter, filter_cb, LV_EVENT_CLICKED, NULL);
+    filter_icon = lv_label_create(btn_filter);
+    lv_label_set_text(filter_icon, LV_SYMBOL_SETTINGS);
+    lv_obj_set_style_text_font(filter_icon, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_color(filter_icon, lv_color_black(), 0);  // the status label ("x of y ships") shows when a filter is active
+    lv_obj_center(filter_icon);
     info = lv_obj_create(scr);  // card: text on the left, QR on the right
     lv_obj_set_size(info, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
     lv_obj_set_style_bg_color(info, lv_color_white(), 0);

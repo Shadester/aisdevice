@@ -17,9 +17,10 @@ Built with ESP-IDF 5.5 and LVGL 8.4. No phone, PC or cloud account is needed aft
 - **Touch controls.** Drag to pan, pinch or use `+` / `-` to zoom (8x range), tap a ship to select it.
 - **Ship card.** Name, type, flag, size, draft, route (`LAX -> OAK`), ETA, navigation status, speed, course, heading and a QR code to the ship's VesselFinder page.
 - **Ship list.** All ships, moving ones first, tap a row to jump to that ship on the map.
+- **Ship filter.** A settings page (gear button) switches categories on and off: cargo, tankers, passenger, high-speed craft, sailing and pleasure craft, fishing, military and law enforcement, tugs and service vessels, other. Each row shows how many ships of that kind are around, and there is a "moving ships only" switch. The choice is saved and survives reboots; the status label reads "x of y ships" while anything is hidden.
 - **Auto-rotation.** The accelerometer switches between portrait and landscape in all four directions.
 - **Over-the-air updates and screenshots** over Wi-Fi, so after the first flash you never need the USB cable.
-- **Any area.** One header file and one script retarget it to other waters. See [Show another area](#show-another-area).
+- **Any area.** `python3 tools/region.py "<place>"` retargets it to other waters. See [Show another area](#show-another-area).
 
 ## Hardware
 
@@ -68,30 +69,40 @@ All endpoints require the `OTA_TOKEN` from `secrets.h` in an `X-Token` header (t
 | Tap a ship | Show its card and QR code |
 | Tap empty water | Close the card |
 | List button | Open the ship list, tap a row to jump to the ship |
+| Gear button | Open the ship filter |
 
 Turn the board to rotate the screen. The default view resets on every rotation.
 
 ## Show another area
 
-Everything specific to a place is the coastline data plus one header, [`main/region.h`](main/region.h). Choose a box of roughly 1 to 2 degrees around your area. Bigger boxes cost flash and redraw time (the Bay at 1.3 x 1.1 degrees is about 7,500 polygon points).
+One command sets up everything that is specific to a place: the coastline polygons and `main/region.h` (AIS feed box, longitude squeeze, default views).
 
-1. **Export the coastline** from https://overpass-turbo.eu with this query (your numbers), then *Export > GeoJSON > download*:
-   ```
-   [out:json][timeout:120];
-   way["natural"="coastline"](SOUTH,WEST,NORTH,EAST);
-   out geom;
-   ```
-   If the server refuses you, pick another one in the settings (wrench icon).
-2. **Generate the map data.** Use the same box as the query:
-   ```sh
-   python3 tools/mkcoast.py export.geojson main/coast.c 0.0002 SOUTH WEST NORTH EAST
-   ```
-   This stitches the coastline ways, clips them to the box and closes them into land polygons (in OSM, land is on the left of a coastline way), then writes `main/coast.c` and `main/coast.h`. The `0.0002` is the simplification tolerance in degrees (about 22 m).
-3. **Add self-test points** to `CHECKS` in `tools/mkcoast.py`: a few `(lat, lon, is_land)` you know. The script refuses to write the data if they come out wrong, which catches a wrong box or flipped polygons. Points outside the box are skipped, so with none inside the test checks nothing.
-4. **Point the AIS feed at your area** in `main/region.h`: `FEED_S/W/N/E`. Check coverage first:
-   `curl "https://ais.openwaters.io/v1/vessels?bbox=S,W,N,E&max_age=30m" | head -c 400` should list vessels. Anonymous use has limits, so a very large box may be rejected.
-5. **Set `COS_LAT`** in `region.h` to the cosine of your area's latitude (0.79 at 37.7 N, 0.5 at 60 N).
-6. **Set the default view.** Build and flash, pan and zoom to the view you like in portrait, run `tools/view.sh`, and copy the numbers into `PORTRAIT_LAT/LON/SCALE`. Repeat in landscape for `LANDSCAPE_*`. The scale is `fit * 2^zf`, where `zf` comes from `view.sh` and `fit = max(H / (NORTH - SOUTH), W / ((EAST - WEST) * COS_LAT))` with H x W = 480 x 320 (portrait) or 320 x 480 (landscape).
+```sh
+python3 tools/region.py "Gothenburg, Sweden"
+idf.py build && tools/ota.sh <device-ip>      # or flash over USB
+```
+
+It looks the place up on OpenStreetMap, downloads the coastline from Overpass, builds the land polygons, checks them, and reports how many ships the AIS feed has seen in the area. Python 3 is all it needs. Try `--dry-run` first to see the boxes and the ship count without writing anything.
+
+| Option | Meaning |
+|---|---|
+| `--center LAT LON` | Use coordinates instead of a place name |
+| `--radius KM` | Half-size of the coastline data box (default 70) |
+| `--feed-radius KM` | Half-size of the AIS feed box (default 28), must lie inside the data box |
+| `--bbox S W N E`, `--feed-bbox S W N E` | Give either box explicitly |
+| `--tolerance DEG` | Polygon simplification (default 0.0002, about 22 m). Raise it for coasts with many islands |
+| `--source auto\|overpass\|natural-earth` | Coastline source. `auto` (default) uses OpenStreetMap via Overpass and falls back to Natural Earth if no server answers |
+| `--geojson FILE` | Use a coastline export you made yourself (see below) |
+
+**Things to know**
+
+- The area needs some coastline in it: land is drawn against sea. Inland areas are not supported.
+- Bigger boxes and ragged coasts cost flash and redraw time. The Bay at 1.3 x 1.1 degrees is about 7,500 points (60 KB). The script prints the size; if it is far above that, use a smaller `--radius` or a larger `--tolerance`.
+- AIS coverage comes from the [Open Waters](https://openwaters.io/api/ais/) feed. If the ship count is 0 the area probably has no receivers in range. Anonymous use also has limits, so a very large feed box may be rejected.
+- **Natural Earth fallback.** If Overpass is down, `auto` uses the public-domain [Natural Earth](https://www.naturalearthdata.com/) 1:10 million coastline (one 10 MB download from GitHub, no server limits). It is coarse, accurate to roughly 1 km: the Bay and Gothenburg's coast are recognisable, but small islands and harbours are missing (Gothenburg's archipelago collapses to one polygon). You can ask for it with `--source natural-earth`.
+- **If no Overpass server answers** (they are public and often busy, and they ban anonymous tools such as plain `curl`; the script identifies itself and retries), it prints the query. Run it at https://overpass-turbo.eu (settings, pick another server), choose *Export > GeoJSON > download*, then run `python3 tools/region.py --geojson export.geojson --bbox S W N E` with the same box you queried.
+- The self-test samples the coastline and checks that land is on the correct side. It refuses to write the data if the polygons come out flipped or the box was wrong.
+- The default views are centred on the feed box. To tune them, pan and zoom on the device, run `tools/view.sh <device-ip>`, and put the numbers into `PORTRAIT_*` / `LANDSCAPE_*` in `main/region.h` (`scale` = fit x 2^zf, see the comments there).
 
 ## How it works
 
@@ -111,12 +122,15 @@ QMI8658 IMU  ──▶ orient.c
 |---|---|
 | `main/main.c` | Display, touch controller and LVGL bring-up |
 | `main/ais.c` | Wi-Fi, AIS feed, ship table |
-| `main/map.c` | Map rendering, pan/zoom, ship list, ship card |
+| `main/map.c` | Map rendering, pan/zoom, ship list, ship card, filter page |
+| `main/filter.c` | Ship category filter, saved in flash |
 | `main/orient.c` | Touch input and auto-rotation |
 | `main/web.c` | OTA, screenshot and view endpoints |
-| `main/region.h` | Area settings |
+| `main/region.h` | Area settings (generated by `tools/region.py`) |
 | `main/coast.c`, `coast.h` | Generated map data |
-| `tools/` | `mkcoast.py`, `ota.sh`, `screenshot.sh`, `view.sh` |
+| `tools/region.py` | One-command setup of the map for any area |
+| `tools/mkcoast.py` | Coastline to polygon conversion (used by `region.py`) |
+| `tools/` | `ota.sh`, `screenshot.sh`, `view.sh` |
 | `CLAUDE.md` | Hardware notes, pin table, measured screen and touch orientation |
 
 ## Limitations
@@ -130,7 +144,7 @@ QMI8658 IMU  ──▶ orient.c
 ## Credits
 
 - Ship data: [Open Waters AIS](https://openwaters.io/api/ais/) (relaying other community feeds).
-- Map data: © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, [ODbL](https://opendatacommons.org/licenses/odbl/). `main/coast.c` is derived from it.
+- Map data: © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, [ODbL](https://opendatacommons.org/licenses/odbl/). `main/coast.c` is derived from it (or, with the fallback, from public-domain [Natural Earth](https://www.naturalearthdata.com/) data).
 - QR links: [VesselFinder](https://www.vesselfinder.com/).
 - Libraries: [LVGL](https://lvgl.io/), ESP-IDF and the Espressif components `esp_lvgl_port`, `esp_lcd_st7796`, `esp_lcd_touch_ft5x06`, `esp_websocket_client` and `mdns`.
 - Pin mapping from the [Waveshare demos](https://github.com/waveshareteam/ESP32-S3-Touch-LCD-3.5).
