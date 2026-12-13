@@ -475,6 +475,12 @@ static lv_obj_t *button(const char *symbol, lv_event_cb_t cb, void *ud)
 // Debug hook (web.c GET /select): select a ship by MMSI and show its card. LVGL lock held.
 bool map_select(uint32_t mmsi)
 {
+    if (!mmsi) {  // 0 = clear the selection and hide the card
+        selected = 0;
+        lv_obj_add_flag(info, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_invalidate(ov);
+        return true;
+    }
     snap_n = ais_snapshot(snap, MAX_SHIPS);
     for (int i = 0; i < snap_n; i++) {
         if (snap[i].mmsi != mmsi) continue;
