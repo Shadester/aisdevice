@@ -3,9 +3,6 @@
 #include "nvs.h"
 #include "nvs_flash.h"
 
-const char *const filter_cat_name[FILTER_CATS] = {"Cargo",   "Tanker",        "Passenger",    "High-speed craft", "Sailing & pleasure",
-                                                  "Fishing", "Military & law", "Tug & service", "Other / unknown"};
-
 #define ALL_CATS ((1u << FILTER_CATS) - 1)
 #define MOVING_BIT (1u << FILTER_CATS)
 
@@ -35,20 +32,6 @@ static void save(void)
     }
 }
 
-int filter_cat(const ship_t *s)
-{
-    int t = s->type;
-    if (t >= 70 && t < 80) return 0;
-    if (t >= 80 && t < 90) return 1;
-    if (t >= 60 && t < 70) return 2;
-    if (t >= 40 && t < 50) return 3;
-    if (t == 36 || t == 37) return 4;
-    if (t == 30) return 5;
-    if (t == 35 || t == 55) return 6;
-    if ((t >= 31 && t <= 34) || (t >= 50 && t <= 54) || t == 58 || t == 59) return 7;
-    return 8;  // other and not yet known (type arrives with the static data)
-}
-
 uint16_t filter_mask(void) { return mask; }
 
 bool filter_cat_on(int cat) { return mask >> cat & 1; }
@@ -74,6 +57,6 @@ int filter_apply(ship_t *ships, int n)
     if (!filter_active()) return n;
     int k = 0;
     for (int i = 0; i < n; i++)
-        if (filter_cat_on(filter_cat(&ships[i])) && !(filter_moving_only() && ships[i].sog < 0.5f)) ships[k++] = ships[i];
+        if (filter_cat_on(ship_cat(ships[i].type)) && !(filter_moving_only() && ships[i].sog < 0.5f)) ships[k++] = ships[i];
     return k;
 }

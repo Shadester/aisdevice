@@ -1,7 +1,6 @@
 // Map screen: OSM land polygons scanline-filled into a cached canvas, ships drawn on top, drag to pan, +/- to zoom,
 // tap a ship for details, list button for the ship list.
 #include "map.h"
-#include <ctype.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -10,29 +9,24 @@
 #include "lvgl.h"
 #include "filter.h"
 #include "orient.h"
+#include "raster.h"
 #include "region.h"
-#include "coast.h"
+#include "shipinfo.h"
+#include "view.h"
 #include "esp_heap_caps.h"
 
 #define MAX_SHIPS AIS_MAX_SHIPS
-#define DLAT0 COAST_LAT0  // extent of the coastline data, generated into coast.h
-#define DLAT1 COAST_LAT1
-#define DLON0 COAST_LON0
-#define DLON1 COAST_LON1
-#define ZOOM_MAX 3     // zoom steps above the fit-to-data scale: 1x, 2x, 4x, 8x
 #define TAP_RADIUS 28
 #define DRAG_PX 10
-#define MAX_CROSS 255  // polygon edge crossings kept per scanline (uint8 counter; archipelagos cross many islands per row)
 #define MAX_DIM 480
 
 static lv_obj_t *scr, *canvas, *ov, *info, *info_lbl, *qr, *status, *btn_plus, *btn_minus, *btn_list, *btn_filter, *filter_icon, *list_scr, *flt_scr;
-static lv_color_t *cbuf;  // PSRAM, W*H pixels
-static int16_t *cross;    // PSRAM, MAX_DIM * MAX_CROSS
+static lv_color_t *cbuf;  // PSRAM, w*h pixels: the rendered base map
+static int16_t *cross;    // PSRAM, rasterizer scratch
 static uint8_t *ccnt;
 static ship_t *snap;      // PSRAM, only touched from the LVGL task
-static int snap_n, W, H;
-static float zf;  // zoom in octaves above the fit-to-data scale: 0 = 1x, 1 = 2x, fractional while pinching
-static float S, c_lat = 37.7f, c_lon = -122.45f;  // px per degree latitude, view centre
+static int snap_n;
+static view_t V;          // current map view
 static int pan_dx, pan_dy;
 static bool dragging, pinching;
 static int pinch0;
@@ -40,154 +34,11 @@ static float zf0;
 static uint32_t pinch_render_ms;
 static uint32_t selected;
 
-static void recompute_scale(void)
-{
-    float fit = fmaxf(H / (DLAT1 - DLAT0), W / ((DLON1 - DLON0) * COS_LAT));  // smallest zoom that stays inside the data
-    S = fit * exp2f(zf);
-}
-
-// Keep the view centre inside the coastline data, but let the view edge overshoot the data by up to OVERSHOOT degrees.
-// Requiring the whole view inside the data left no room to pan at the fit-to-data zoom (landscape at 1x: zero range,
-// so the view snapped back to the middle).
-#define OVERSHOOT 0.10f
-static void clamp_center(void)
-{
-    float hy = fminf(H / 2 / S, OVERSHOOT), hx = fminf(W / 2 / (S * COS_LAT), OVERSHOOT);
-    c_lat = fminf(fmaxf(c_lat, DLAT0 + hy), DLAT1 - hy);
-    c_lon = fminf(fmaxf(c_lon, DLON0 + hx), DLON1 - hx);
-}
-
-static float px(float lon) { return (lon - c_lon) * COS_LAT * S + W / 2; }
-static float py(float lat) { return (c_lat - lat) * S + H / 2; }
-
-static void plot(int x, int y, lv_color_t c)
-{
-    if ((unsigned)x < (unsigned)W && (unsigned)y < (unsigned)H) cbuf[y * W + x] = c;
-}
-
-static void line(int x0, int y0, int x1, int y1, lv_color_t c)
-{
-    int dx = abs(x1 - x0), dy = -abs(y1 - y0), sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1, err = dx + dy;
-    for (;;) {
-        plot(x0, y0, c);
-        plot(x0 + 1, y0, c);  // 2 px wide
-        if (x0 == x1 && y0 == y1) break;
-        int e2 = 2 * err;
-        if (e2 >= dy) err += dy, x0 += sx;
-        if (e2 <= dx) err += dx, y0 += sy;
-    }
-}
-
-// Even-odd scanline fill of every polygon edge, then the outline. Only runs when the view changes.
 static void render(void)
 {
-    const lv_color_t water = lv_color_hex(0xDCEBF7), land = lv_color_hex(0xE2EED6), shore = lv_color_hex(0x7E9C8A);
-    for (int i = 0; i < W * H; i++) cbuf[i] = water;
-    memset(ccnt, 0, H);
-    int k = 0;
-    for (int r = 0; r < coast_ring_count; r++) {
-        int n = coast_ring_len[r];
-        for (int i = 0; i < n; i++) {
-            const float *a = coast_pts[k + i], *b = coast_pts[k + (i + 1) % n];
-            float x0 = px(a[1]), y0 = py(a[0]), x1 = px(b[1]), y1 = py(b[0]);
-            if ((y0 < 0 && y1 < 0) || (y0 >= H && y1 >= H)) continue;
-            if (y0 != y1) {
-                float xa = x0, ya = y0, xb = x1, yb = y1;
-                if (ya > yb) xa = x1, ya = y1, xb = x0, yb = y0;
-                int ys = fmaxf(0, ceilf(ya - 0.5f)), ye = fminf(H - 1, ceilf(yb - 0.5f) - 1);
-                float slope = (xb - xa) / (yb - ya);
-                for (int y = ys; y <= ye; y++) {
-                    if (ccnt[y] >= MAX_CROSS) continue;  // ponytail: extra crossings dropped, raise MAX_CROSS if fill glitches
-                    float x = xa + (y + 0.5f - ya) * slope;
-                    cross[y * MAX_CROSS + ccnt[y]++] = x < -1 ? -1 : x > W ? W : (int16_t)x;
-                }
-            }
-            if (!((x0 < 0 && x1 < 0) || (x0 >= W && x1 >= W))) line((int)x0, (int)y0, (int)x1, (int)y1, shore);
-        }
-        k += n;
-    }
-    for (int y = 0; y < H; y++) {
-        int16_t *c = &cross[y * MAX_CROSS];
-        for (int i = 1; i < ccnt[y]; i++)  // insertion sort, a handful of entries
-            for (int j = i; j > 0 && c[j - 1] > c[j]; j--) {
-                int16_t t = c[j];
-                c[j] = c[j - 1];
-                c[j - 1] = t;
-            }
-        for (int j = 0; j + 1 < ccnt[y]; j += 2)
-            for (int x = c[j] < 0 ? 0 : c[j]; x < c[j + 1] && x < W; x++) {
-                lv_color_t *p = &cbuf[y * W + x];
-                if (p->full == water.full) *p = land;  // keep already drawn outline pixels
-            }
-    }
+    raster_colors_t c = {lv_color_hex(0xDCEBF7).full, lv_color_hex(0xE2EED6).full, lv_color_hex(0x7E9C8A).full};  // water, land, shore
+    raster_coast((uint16_t *)cbuf, &V, cross, ccnt, c);
     lv_obj_invalidate(canvas);
-}
-
-// AIS ship type code -> short text.
-static const char *type_name(int t)
-{
-    switch (t) {
-    case 30: return "Fishing";
-    case 31: case 32: return "Towing";
-    case 33: return "Dredger";
-    case 34: return "Diving ops";
-    case 35: return "Military";
-    case 36: return "Sailing";
-    case 37: return "Pleasure craft";
-    case 50: return "Pilot";
-    case 51: return "Search & rescue";
-    case 52: return "Tug";
-    case 53: return "Port tender";
-    case 54: return "Anti-pollution";
-    case 55: return "Law enforcement";
-    case 58: return "Medical";
-    }
-    if (t >= 40 && t < 50) return "High-speed craft";
-    if (t >= 60 && t < 70) return "Passenger";
-    if (t >= 70 && t < 80) return "Cargo";
-    if (t >= 80 && t < 90) return "Tanker";
-    return t ? "Other" : "";
-}
-
-static const char *nav_name(int n)
-{
-    static const char *const names[] = {"Under way", "At anchor", "Not under command", "Restricted manoeuvre", "Constrained by draught",
-                                        "Moored", "Aground", "Fishing", "Under sail"};
-    return n < 9 ? names[n] : "";
-}
-
-// AIS destinations are free text: "US LAX => US OAK" (route), "US OAK" (UN/LOCODE), "PIER 29". Show the route as
-// "LAX -> OAK" (country kept only when it differs) and a lone destination as "-> OAK (US)".
-static bool is_locode(const char *s)  // "US OAK"
-{
-    return strlen(s) == 6 && s[2] == ' ' && isupper((unsigned char)s[0]) && isupper((unsigned char)s[1]) &&
-           (isupper((unsigned char)s[3]) || isdigit((unsigned char)s[3])) && isupper((unsigned char)s[4]) && isupper((unsigned char)s[5]);
-}
-
-static void pretty_dest(const char *raw, char *out, size_t n)
-{
-    char tmp[24], left[24] = "";
-    snprintf(tmp, sizeof(tmp), "%s", raw);
-    char *hash = strchr(tmp, '#');  // trailing flags such as "US OAK #T"
-    if (hash) *hash = 0;
-    for (int i = strlen(tmp) - 1; i >= 0 && tmp[i] == ' '; i--) tmp[i] = 0;
-    const char *in = tmp, *right = tmp, *gt = strrchr(tmp, '>');
-    if (gt) {
-        right = gt + 1;
-        snprintf(left, sizeof(left), "%.*s", (int)(gt - in) < 23 ? (int)(gt - in) : 23, in);
-        for (int i = strlen(left) - 1; i >= 0 && (left[i] == '=' || left[i] == ' '); i--) left[i] = 0;
-    }
-    while (*right == ' ') right++;
-    const char *l = left;
-    while (*l == ' ') l++;
-    bool junk = false;  // "US^0VDF" style left parts are not worth showing
-    for (const char *c = l; *c; c++) junk |= !isalnum((unsigned char)*c) && *c != ' ';
-    if (!*right) out[0] = 0;
-    else if (is_locode(l) && is_locode(right))
-        l[0] == right[0] && l[1] == right[1] ? snprintf(out, n, "%.3s -> %.3s", l + 3, right + 3) : snprintf(out, n, "%s -> %s", l, right);
-    else if (*l && !junk) snprintf(out, n, "%s -> %s", l, right);
-    else if (is_locode(right)) snprintf(out, n, "-> %.3s (%.2s)", right + 3, right);
-    else snprintf(out, n, "-> %s", right);
 }
 
 static void show_info(const ship_t *s)
@@ -195,15 +46,15 @@ static void show_info(const ship_t *s)
     // LVGL's built-in printf has no float support (LV_SPRINTF_USE_FLOAT off), so format with newlib.
     char buf[320];
     int n = snprintf(buf, sizeof(buf), "%s\n", s->name[0] ? s->name : "(no name yet)");
-    const char *tn = type_name(s->type);
+    const char *tn = ship_type_name(s->type);
     if (tn[0] || s->flag[0]) n += snprintf(buf + n, sizeof(buf) - n, "%s%s%s\n", tn, tn[0] && s->flag[0] ? "  " : "", s->flag);
     if (s->length) n += snprintf(buf + n, sizeof(buf) - n, "%u x %u m\n", s->length, s->beam);
     if (s->draught > 0) n += snprintf(buf + n, sizeof(buf) - n, "Draft %.1f m\n", s->draught);
     char dest[24];
-    pretty_dest(s->dest, dest, sizeof(dest));
+    ship_dest_pretty(s->dest, dest, sizeof(dest));
     if (dest[0]) n += snprintf(buf + n, sizeof(buf) - n, "%s\n", dest);
     if (s->eta[0]) n += snprintf(buf + n, sizeof(buf) - n, "ETA %s\n", s->eta);
-    if (s->nav != 255 && nav_name(s->nav)[0]) n += snprintf(buf + n, sizeof(buf) - n, "%s\n", nav_name(s->nav));
+    if (s->nav != 255 && ship_nav_name(s->nav)[0]) n += snprintf(buf + n, sizeof(buf) - n, "%s\n", ship_nav_name(s->nav));
     n += snprintf(buf + n, sizeof(buf) - n, "%.1f kn  %.0f deg", s->sog, s->cog);
     if (s->sog >= 0.5f && s->heading) n += snprintf(buf + n, sizeof(buf) - n, "  hdg %u", s->heading);  // heading only when moving
     lv_label_set_text(info_lbl, buf);
@@ -223,8 +74,8 @@ static void ov_draw(lv_event_t *e)
     lv_draw_rect_dsc_init(&rect);
     for (int i = 0; i < snap_n; i++) {
         const ship_t *s = &snap[i];
-        int x = (int)px(s->lon) + pan_dx, y = (int)py(s->lat) + pan_dy;
-        if (x < -20 || x > W + 20 || y < -20 || y > H + 20) continue;
+        int x = (int)view_x(&V, s->lon) + pan_dx, y = (int)view_y(&V, s->lat) + pan_dy;
+        if (x < -20 || x > V.w + 20 || y < -20 || y > V.h + 20) continue;
         rect.bg_color = s->mmsi == selected ? lv_color_hex(0xE53935) : lv_color_hex(0x1565C0);
         if (s->sog < 0.5f) {  // not moving: square
             lv_area_t a = {x - 3, y - 3, x + 3, y + 3};
@@ -253,16 +104,16 @@ static void ov_event(lv_event_t *e)
             if (!pinching) {
                 pinching = true;
                 pinch0 = d < 20 ? 20 : d;
-                zf0 = zf;
+                zf0 = V.zf;
                 pan_dx = pan_dy = 0;
                 dragging = false;
                 lv_obj_set_pos(canvas, 0, 0);
             }
-            float nz = fminf(fmaxf(zf0 + log2f((float)d / pinch0), 0), ZOOM_MAX);
-            if (fabsf(nz - zf) > 0.03f && lv_tick_elaps(pinch_render_ms) > 100) {  // ponytail: re-render at <=10 Hz
-                zf = nz;
-                recompute_scale();
-                clamp_center();
+            float nz = fminf(fmaxf(zf0 + log2f((float)d / pinch0), 0), VIEW_ZOOM_MAX);
+            if (fabsf(nz - V.zf) > 0.03f && lv_tick_elaps(pinch_render_ms) > 100) {  // ponytail: re-render at <=10 Hz
+                V.zf = nz;
+                view_set_zoom(&V, V.zf);
+                view_clamp(&V);
                 render();
                 pinch_render_ms = lv_tick_get();
                 lv_obj_invalidate(ov);
@@ -282,15 +133,15 @@ static void ov_event(lv_event_t *e)
     } else if (code == LV_EVENT_RELEASED) {
         if (pinching) {
             pinching = false;
-            recompute_scale();
-            clamp_center();
+            view_set_zoom(&V, V.zf);
+            view_clamp(&V);
             render();  // final render at the exact zoom
             lv_obj_invalidate(ov);
         } else if (dragging) {
-            c_lat += pan_dy / S;
-            c_lon -= pan_dx / (S * COS_LAT);
+            V.lat += pan_dy / V.scale;
+            V.lon -= pan_dx / (V.scale * COS_LAT);
             pan_dx = pan_dy = 0;
-            clamp_center();
+            view_clamp(&V);
             lv_obj_set_pos(canvas, 0, 0);
             render();
             lv_obj_invalidate(ov);
@@ -299,7 +150,7 @@ static void ov_event(lv_event_t *e)
             lv_indev_get_point(in, &t);
             int best = -1, best_d = TAP_RADIUS * TAP_RADIUS;
             for (int i = 0; i < snap_n; i++) {
-                int dx = (int)px(snap[i].lon) - t.x, dy = (int)py(snap[i].lat) - t.y;
+                int dx = (int)view_x(&V, snap[i].lon) - t.x, dy = (int)view_y(&V, snap[i].lat) - t.y;
                 if (dx * dx + dy * dy < best_d) best_d = dx * dx + dy * dy, best = i;
             }
             if (best < 0) {
@@ -318,11 +169,11 @@ static void ov_event(lv_event_t *e)
 static void zoom_cb(lv_event_t *e)
 {
     int d = lv_event_get_user_data(e) ? 1 : -1;
-    float k = roundf(zf) + d;
-    if (k < 0 || k > ZOOM_MAX) return;
-    zf = k;
-    recompute_scale();
-    clamp_center();
+    float k = roundf(V.zf) + d;
+    if (k < 0 || k > VIEW_ZOOM_MAX) return;
+    V.zf = k;
+    view_set_zoom(&V, V.zf);
+    view_clamp(&V);
     render();
     lv_obj_invalidate(ov);
 }
@@ -330,8 +181,8 @@ static void zoom_cb(lv_event_t *e)
 static void status_cb(lv_timer_t *t)
 {
     char buf[40];
-    if (filter_active()) snprintf(buf, sizeof(buf), "%d of %d ships  %.1fx", snap_n, ais_ship_count(), exp2f(zf));
-    else snprintf(buf, sizeof(buf), "%d ships  %.1fx", ais_ship_count(), exp2f(zf));
+    if (filter_active()) snprintf(buf, sizeof(buf), "%d of %d ships  %.1fx", snap_n, ais_ship_count(), exp2f(V.zf));
+    else snprintf(buf, sizeof(buf), "%d ships  %.1fx", ais_ship_count(), exp2f(V.zf));
     lv_label_set_text(status, buf);
     lv_obj_invalidate(ov);
 }
@@ -425,11 +276,11 @@ static void lst_event(lv_event_t *e)
         if (i >= 0 && i < snap_n) {
             const ship_t *s = &snap[i];
             selected = s->mmsi;
-            c_lat = s->lat;
-            c_lon = s->lon;
-            if (zf < 1) zf = 1;
-            recompute_scale();
-            clamp_center();
+            V.lat = s->lat;
+            V.lon = s->lon;
+            if (V.zf < 1) V.zf = 1;
+            view_set_zoom(&V, V.zf);
+            view_clamp(&V);
             show_info(s);
             render();
             close_list();
@@ -452,7 +303,7 @@ static void list_cb(lv_event_t *e)
     lv_label_set_text_fmt(count, "%d ships", snap_n);
     lv_obj_align(count, LV_ALIGN_TOP_RIGHT, -8, 14);
     lst = lv_obj_create(list_scr);
-    lv_obj_set_size(lst, lv_pct(100), H - 48);
+    lv_obj_set_size(lst, lv_pct(100), V.h - 48);
     lv_obj_align(lst, LV_ALIGN_BOTTOM_MID, 0, 0);
     lv_obj_set_style_pad_all(lst, 0, 0);
     lv_obj_set_style_border_width(lst, 0, 0);
@@ -525,7 +376,7 @@ static void filter_cb(lv_event_t *e)
 {
     int counts[FILTER_CATS] = {0};  // how many ships of each kind are around right now (unfiltered)
     int n = ais_snapshot(snap, MAX_SHIPS);
-    for (int i = 0; i < n; i++) counts[filter_cat(&snap[i])]++;
+    for (int i = 0; i < n; i++) counts[ship_cat(snap[i].type)]++;
     flt_scr = lv_obj_create(NULL);
     lv_obj_t *back = lv_btn_create(flt_scr);
     lv_obj_set_size(back, 90, 40);
@@ -543,14 +394,14 @@ static void filter_cb(lv_event_t *e)
     lv_obj_add_event_cb(all, flt_all_cb, LV_EVENT_CLICKED, (void *)1);
     lv_label_set_text(lv_label_create(all), "All");
     lv_obj_t *col = lv_obj_create(flt_scr);  // scrolls in landscape
-    lv_obj_set_size(col, lv_pct(100), H - 52);
+    lv_obj_set_size(col, lv_pct(100), V.h - 52);
     lv_obj_align(col, LV_ALIGN_BOTTOM_MID, 0, 0);
     lv_obj_set_style_border_width(col, 0, 0);
     lv_obj_set_style_pad_all(col, 8, 0);
     lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
     for (int i = 0; i < FILTER_CATS; i++) {
         char buf[48];
-        snprintf(buf, sizeof(buf), "%s  (%d)", filter_cat_name[i], counts[i]);
+        snprintf(buf, sizeof(buf), "%s  (%d)", ship_cat_name[i], counts[i]);
         flt_row(col, buf, i, filter_cat_on(i));
     }
     flt_row(col, "Moving ships only", FILTER_CATS, filter_moving_only());
@@ -607,19 +458,19 @@ bool map_page(const char *name)
 // Debug hook (web.c GET /view): the current view, to read back a hand-adjusted view and hardcode it as the default.
 void map_view_json(char *buf, size_t n)
 {
-    float hy = H / 2 / S, hx = W / 2 / (S * COS_LAT);
+    float hy = V.h / 2 / V.scale, hx = V.w / 2 / (V.scale * COS_LAT);
     snprintf(buf, n, "{\"rot\":%d,\"w\":%d,\"h\":%d,\"lat\":%.4f,\"lon\":%.4f,\"zf\":%.3f,\"bbox\":[%.4f,%.4f,%.4f,%.4f]}\n",
-             (int)lv_disp_get_rotation(NULL), W, H, c_lat, c_lon, zf, c_lat - hy, c_lon - hx, c_lat + hy, c_lon + hx);
+             (int)lv_disp_get_rotation(NULL), V.w, V.h, V.lat, V.lon, V.zf, V.lat - hy, V.lon - hx, V.lat + hy, V.lon + hx);
 }
 
-// Debug hook (web.c GET /view?lat=&lon=&zf=): set the view, e.g. to screenshot a region without touching the screen.
+// Debug hook (web.c GET /view?lat=&lon=&V.zf=): set the view, e.g. to screenshot a region without touching the screen.
 void map_set_view(float lat, float lon, float zoom)
 {
-    c_lat = lat;
-    c_lon = lon;
-    zf = fminf(fmaxf(zoom, 0), ZOOM_MAX);
-    recompute_scale();
-    clamp_center();
+    V.lat = lat;
+    V.lon = lon;
+    V.zf = fminf(fmaxf(zoom, 0), VIEW_ZOOM_MAX);
+    view_set_zoom(&V, V.zf);
+    view_clamp(&V);
     render();
     lv_obj_invalidate(ov);
 }
@@ -628,31 +479,21 @@ void map_relayout(void)
 {
     close_list();  // its layout is fixed to the old size
     flt_close();
-    W = lv_disp_get_hor_res(NULL);
-    H = lv_disp_get_ver_res(NULL);
-    lv_canvas_set_buffer(canvas, cbuf, W, H, LV_IMG_CF_TRUE_COLOR);
+    V.w = lv_disp_get_hor_res(NULL);
+    V.h = lv_disp_get_ver_res(NULL);
+    lv_canvas_set_buffer(canvas, cbuf, V.w, V.h, LV_IMG_CF_TRUE_COLOR);
     lv_obj_set_pos(canvas, 0, 0);
-    lv_obj_set_size(ov, W, H);
-    lv_obj_set_pos(btn_plus, W - 52, 8);
-    lv_obj_set_pos(btn_minus, W - 52, 58);
-    lv_obj_set_pos(btn_list, W - 52, 108);
-    lv_obj_set_pos(btn_filter, W - 52, H - 52);
-    // Hand-picked default views, read back from the device with tools/view.sh (2026-12-13). Stored as an absolute scale
-    // so they do not change when the coastline data (and with it the fit-to-data zoom) grows.
-    float want;
-    if (H > W) {
-        c_lat = PORTRAIT_LAT;
-        c_lon = PORTRAIT_LON;
-        want = PORTRAIT_SCALE;
-    } else {
-        c_lat = LANDSCAPE_LAT;
-        c_lon = LANDSCAPE_LON;
-        want = LANDSCAPE_SCALE;
-    }
-    float fit = fmaxf(H / (DLAT1 - DLAT0), W / ((DLON1 - DLON0) * COS_LAT));
-    zf = fminf(fmaxf(log2f(want / fit), 0), ZOOM_MAX);
-    recompute_scale();
-    clamp_center();
+    lv_obj_set_size(ov, V.w, V.h);
+    lv_obj_set_pos(btn_plus, V.w - 52, 8);
+    lv_obj_set_pos(btn_minus, V.w - 52, 58);
+    lv_obj_set_pos(btn_list, V.w - 52, 108);
+    lv_obj_set_pos(btn_filter, V.w - 52, V.h - 52);
+    // Hand-picked default views (tools/view.sh), stored as an absolute scale so they survive a bigger coastline.
+    bool portrait = V.h > V.w;
+    V.lat = portrait ? PORTRAIT_LAT : LANDSCAPE_LAT;
+    V.lon = portrait ? PORTRAIT_LON : LANDSCAPE_LON;
+    view_set_scale(&V, portrait ? PORTRAIT_SCALE : LANDSCAPE_SCALE);
+    view_clamp(&V);
     render();
 }
 
@@ -660,7 +501,7 @@ void map_create(void)
 {
     filter_load();
     cbuf = heap_caps_malloc(MAX_DIM * 320 * sizeof(lv_color_t), MALLOC_CAP_SPIRAM);
-    cross = heap_caps_malloc(MAX_DIM * MAX_CROSS * sizeof(int16_t), MALLOC_CAP_SPIRAM);
+    cross = heap_caps_malloc(MAX_DIM * RASTER_MAX_CROSS * sizeof(int16_t), MALLOC_CAP_SPIRAM);
     ccnt = heap_caps_malloc(MAX_DIM, MALLOC_CAP_SPIRAM);
     snap = heap_caps_malloc(MAX_SHIPS * sizeof(ship_t), MALLOC_CAP_SPIRAM);
     scr = lv_obj_create(NULL);
