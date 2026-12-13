@@ -1,8 +1,8 @@
-// Touch input + auto-rotation. The display is rotated in hardware (panel swap/mirror) via lv_display_set_rotation. LVGL
-// (indev_pointer_proc) maps pointer coordinates from the native 320x480 frame into the rotated frame, so the touch
-// driver must report native coordinates and not rotate them itself (doing both gave swapped x/y in landscape).
+// Auto-rotation from the QMI8658 accelerometer. The display is rotated in hardware (panel swap/mirror) via
+// lv_display_set_rotation; see touch.c for how touch coordinates follow.
 #include "orient.h"
 #include <math.h>
+#include <stdbool.h>
 #include "esp_log.h"
 #include "esp_lvgl_port.h"
 #include "freertos/FreeRTOS.h"
@@ -12,29 +12,7 @@
 static const char *TAG = "orient";
 
 static lv_display_t *disp;
-static esp_lcd_touch_handle_t touch;
 static i2c_master_dev_handle_t imu;
-
-static int pinch_dist;
-
-int orient_pinch_dist(void) { return pinch_dist; }
-
-static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
-{
-    static lv_point_t last;
-    esp_lcd_touch_point_data_t pt[2];
-    uint8_t n = 0;
-    esp_lcd_touch_read_data(touch);
-    bool down = esp_lcd_touch_get_data(touch, pt, &n, 2) == ESP_OK && n > 0;
-    pinch_dist = down && n >= 2 ? (int)hypotf((float)pt[1].x - pt[0].x, (float)pt[1].y - pt[0].y) : 0;
-    if (down) {
-        last = (lv_point_t){pt[0].x, pt[0].y};  // native panel frame: LVGL rotates pointer coordinates itself for rotated displays
-        data->state = LV_INDEV_STATE_PRESSED;
-    } else {
-        data->state = LV_INDEV_STATE_RELEASED;
-    }
-    data->point = last;
-}
 
 // QMI8658: reg 0 WHO_AM_I (0x05), 0x02 CTRL1, 0x03 CTRL2 accel, 0x08 CTRL7 enable, 0x35.. accel XYZ int16 LE.
 static esp_err_t imu_wr(uint8_t reg, uint8_t v)
@@ -68,9 +46,8 @@ static bool imu_read(float *ax, float *ay, float *az)
     return true;
 }
 
-// Measured: portrait with USB-C at the bottom (ROT_NONE) reads x = -1 g, so sensor +x points toward the USB-C end.
-// The sign of y is inferred (right-handed axes, device tilted back) and the 90/270 sides assume LV_DISPLAY_ROTATION_90 is
-// "USB-C on the right"; both are unverified, see the "accel" log lines and fix by swapping the two cases below.
+// Measured: portrait with USB-C at the bottom (ROTATION_0) reads x = -1 g, so sensor +x points toward the USB-C end.
+// LV_DISPLAY_ROTATION_90 is USB-C on the left. All four holds were confirmed upright on the device.
 static lv_display_rotation_t pick(float x, float y, lv_display_rotation_t cur)
 {
     if (fabsf(x) < 0.6f && fabsf(y) < 0.6f) return cur;  // lying flat: keep
@@ -111,13 +88,8 @@ static void orient_task(void *arg)
     }
 }
 
-void orient_start(lv_display_t *d, esp_lcd_touch_handle_t tp, i2c_master_bus_handle_t bus)
+void orient_start(lv_display_t *d, i2c_master_bus_handle_t bus)
 {
     disp = d;
-    touch = tp;
-    lv_indev_t *in = lv_indev_create();
-    lv_indev_set_type(in, LV_INDEV_TYPE_POINTER);
-    lv_indev_set_read_cb(in, touch_read);
-    lv_indev_set_display(in, d);
     xTaskCreate(orient_task, "orient", 4096, bus, 3, NULL);
 }

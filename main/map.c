@@ -10,7 +10,7 @@
 #include "lvgl.h"
 #include "mem.h"
 #include "filter.h"
-#include "orient.h"
+#include "touch.h"
 #include "raster.h"
 #include "region.h"
 #include "shipinfo.h"
@@ -112,7 +112,7 @@ static void ov_event(lv_event_t *e)
         pan_dx = pan_dy = 0;
         dragging = pinching = false;
     } else if (code == LV_EVENT_PRESSING) {
-        int d = orient_pinch_dist();
+        int d = touch_pinch_dist();
         if (d > 0) {  // two fingers: zoom about the view centre by the change in finger distance
             if (!pinching) {
                 pinching = true;

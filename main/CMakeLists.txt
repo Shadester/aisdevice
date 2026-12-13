@@ -1,1 +1,1 @@
-idf_component_register(SRCS "main.c" "ships.c" "feed.c" "net.c" "web.c" "map.c" "ui_list.c" "ui_filter.c" "orient.c" "filter.c" "shipinfo.c" "view.c" "raster.c" "coast.c" INCLUDE_DIRS ".")
+idf_component_register(SRCS "main.c" "board.c" "ships.c" "feed.c" "net.c" "web.c" "web_maint.c" "web_debug.c" "map.c" "ui_list.c" "ui_filter.c" "orient.c" "touch.c" "filter.c" "shipinfo.c" "view.c" "raster.c" "coast.c" INCLUDE_DIRS ".")
