@@ -7,6 +7,7 @@
 #include <string.h>
 #include "ais.h"
 #include "lvgl.h"
+#include "mem.h"
 #include "filter.h"
 #include "orient.h"
 #include "raster.h"
@@ -66,10 +67,17 @@ static void show_info(const ship_t *s)
     lv_obj_set_hidden(info, false);
 }
 
+// Take the ship snapshot once and redraw. The draw callback runs once per partial-render strip (about a dozen per frame), so
+// it must not take its own snapshot: that cost a mutex lock and a 40 KB copy per strip, and the strips could disagree.
+static void refresh_ships(void)
+{
+    snap_n = filter_apply(snap, ais_snapshot(snap, MAX_SHIPS));
+    lv_obj_invalidate(ov);
+}
+
 static void ov_draw(lv_event_t *e)
 {
     lv_layer_t *layer = lv_event_get_layer(e);
-    snap_n = filter_apply(snap, ais_snapshot(snap, MAX_SHIPS));
     lv_draw_rect_dsc_t rect;
     lv_draw_rect_dsc_init(&rect);
     lv_draw_triangle_dsc_t tri;
@@ -186,10 +194,10 @@ static void zoom_cb(lv_event_t *e)
 static void status_cb(lv_timer_t *t)
 {
     char buf[40];
+    refresh_ships();
     if (filter_active()) snprintf(buf, sizeof(buf), "%d of %d ships  %.1fx", snap_n, ais_ship_count(), exp2f(V.zf));
     else snprintf(buf, sizeof(buf), "%d ships  %.1fx", ais_ship_count(), exp2f(V.zf));
     lv_label_set_text(status, buf);
-    lv_obj_invalidate(ov);
 }
 
 static int cmp_ship(const void *pa, const void *pb)
@@ -213,6 +221,7 @@ static void close_list(void)
     lv_screen_load(scr);
     lv_obj_delete_async(list_scr);
     list_scr = NULL;
+    refresh_ships();  // the list sorted the shared snapshot
 }
 
 static void back_cb(lv_event_t *e) { close_list(); }
@@ -340,7 +349,7 @@ static void flt_close(void)
     lv_screen_load(scr);
     lv_obj_delete_async(flt_scr);
     flt_scr = NULL;
-    lv_obj_invalidate(ov);
+    refresh_ships();  // the filter may have changed
 }
 
 static void flt_back_cb(lv_event_t *e) { flt_close(); }
@@ -517,10 +526,10 @@ void map_relayout(void)
 void map_create(void)
 {
     filter_load();
-    cbuf = heap_caps_malloc(MAX_DIM * 320 * sizeof(lv_color_t), MALLOC_CAP_SPIRAM);
-    cross = heap_caps_malloc(MAX_DIM * RASTER_MAX_CROSS * sizeof(int16_t), MALLOC_CAP_SPIRAM);
-    ccnt = heap_caps_malloc(MAX_DIM, MALLOC_CAP_SPIRAM);
-    snap = heap_caps_malloc(MAX_SHIPS * sizeof(ship_t), MALLOC_CAP_SPIRAM);
+    cbuf = mem_psram(MAX_DIM * 320 * sizeof(lv_color_t), "map canvas");
+    cross = mem_psram(MAX_DIM * RASTER_MAX_CROSS * sizeof(int16_t), "raster scratch");
+    ccnt = mem_psram(MAX_DIM, "raster counters");
+    snap = mem_psram(MAX_SHIPS * sizeof(ship_t), "ship snapshot");
     scr = lv_obj_create(NULL);
     lv_obj_set_style_bg_color(scr, lv_color_hex(0xDCEBF7), 0);
     lv_obj_set_scrollable(scr, false);
@@ -569,6 +578,7 @@ void map_create(void)
     lv_obj_align(info, LV_ALIGN_BOTTOM_LEFT, 4, -4);
     lv_obj_set_hidden(info, true);
     map_relayout();
+    refresh_ships();
     lv_timer_create(status_cb, 2000, NULL);
     lv_screen_load(scr);
 }

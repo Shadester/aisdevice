@@ -1,7 +1,6 @@
 // Ship category filter (settings page in map.c). Bit i of the mask = category i shown, bit FILTER_CATS = moving ships only.
 #include "filter.h"
 #include "nvs.h"
-#include "nvs_flash.h"
 
 #define ALL_CATS ((1u << FILTER_CATS) - 1)
 #define MOVING_BIT (1u << FILTER_CATS)
@@ -10,12 +9,7 @@ static uint16_t mask = ALL_CATS;
 
 void filter_load(void)
 {
-    esp_err_t e = nvs_flash_init();  // idempotent, ais_start() calls it too
-    if (e == ESP_ERR_NVS_NO_FREE_PAGES || e == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        nvs_flash_erase();
-        nvs_flash_init();
-    }
-    nvs_handle_t h;
+    nvs_handle_t h;  // NVS is initialised once in app_main
     if (nvs_open("ais", NVS_READONLY, &h) == ESP_OK) {
         nvs_get_u16(h, "filter", &mask);
         nvs_close(h);

@@ -1,11 +1,11 @@
 // Wi-Fi + Open Waters AIS websocket client + MMSI-keyed ship table.
 // Feed format and limits: see CLAUDE.md.
 #include "ais.h"
+#include <math.h>
 #include <string.h>
 #include "cJSON.h"
 #include "esp_crt_bundle.h"
 #include "esp_event.h"
-#include <math.h>
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
@@ -15,7 +15,7 @@
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
-#include "nvs_flash.h"
+#include "mem.h"
 #include "region.h"
 #include "secrets.h"
 #include "web.h"
@@ -141,12 +141,13 @@ static void details_from_msg(ship_t *s, const cJSON *m)
     set_str(s->dest, sizeof(s->dest), cJSON_GetObjectItem(m, "Destination"));
 }
 
-// Caller holds lock. NAN = field not present. Returns NULL if the table is full.
-static ship_t *upsert(uint32_t mmsi, float lat, float lon, float sog, float cog, const char *name)
+// Caller holds lock. NAN = field not present. age_us: how long ago the data was heard. Returns NULL if the table is full.
+static ship_t *upsert(uint32_t mmsi, float lat, float lon, float sog, float cog, const char *name, int64_t age_us)
 {
     ship_t *s = ship_get(mmsi);
     if (!s) return NULL;
-    s->seen_us = esp_timer_get_time();
+    int64_t seen = esp_timer_get_time() - age_us;
+    if (seen > s->seen_us) s->seen_us = seen;  // never make a ship look older than we already know it is
     if (lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180) {  // false for NAN and AIS "unavailable" 91/181
         s->lat = lat;
         s->lon = lon;
@@ -173,10 +174,12 @@ static void handle_event(const char *json)
     if (!n) n = cJSON_GetObjectItem(cJSON_GetObjectItem(m, "ReportA"), "Name");  // StaticDataReport
     xSemaphoreTake(lock, portMAX_DELAY);
     ship_t *s = upsert((uint32_t)mmsi->valuedouble, num(root, "lat"), num(root, "lon"), num(m, "Sog"), num(m, "Cog"),
-                       cJSON_IsString(n) ? n->valuestring : NULL);
+                       cJSON_IsString(n) ? n->valuestring : NULL, 0);
     if (s) details_from_msg(s, m);
-    if (s) ESP_LOGI(TAG, "%u %-20s %s %.4f,%.4f %.1fkn %.0fdeg", (unsigned)s->mmsi, s->name, mt->valuestring, s->lat, s->lon, s->sog, s->cog);
+    ship_t copy = s ? *s : (ship_t){0};  // log outside the lock: the UI waits on it
     xSemaphoreGive(lock);
+    if (copy.mmsi)
+        ESP_LOGI(TAG, "%u %-20s %s %.4f,%.4f %.1fkn %.0fdeg", (unsigned)copy.mmsi, copy.name, mt->valuestring, copy.lat, copy.lon, copy.sog, copy.cog);
 out:
     cJSON_Delete(root);
 }
@@ -217,7 +220,8 @@ static void load_snapshot(const char *json)
         if (cJSON_IsString(kind) && strcmp(kind->valuestring, "vessel")) continue;
         xSemaphoreTake(lock, portMAX_DELAY);
         ship_t *s = upsert((uint32_t)mm->valuedouble, cJSON_GetArrayItem(c, 1)->valuedouble, cJSON_GetArrayItem(c, 0)->valuedouble,
-                           num(p, "sog"), num(p, "cog"), cJSON_IsString(nm) ? nm->valuestring : NULL);
+                           num(p, "sog"), num(p, "cog"), cJSON_IsString(nm) ? nm->valuestring : NULL,
+                           STALE_US / 2);  // the snapshot covers the last 10 min: assume it was heard 5 min ago, not just now
         if (s) {
             details_from_props(s, p);
             n++;
@@ -230,7 +234,7 @@ static void load_snapshot(const char *json)
 
 static void snapshot_task(void *arg)
 {
-    snap_buf = heap_caps_malloc(SNAP_MAX, MALLOC_CAP_SPIRAM);
+    snap_buf = mem_psram(SNAP_MAX, "snapshot download");
     for (;;) {
         snap_len = 0;
         esp_http_client_config_t cfg = {
@@ -273,14 +277,26 @@ static void ws_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     }
 }
 
+static esp_timer_handle_t retry_timer;
+static int retry_count;
+
+static void retry_connect(void *arg)
+{
+    esp_wifi_connect();
+}
+
 static void net_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
         esp_wifi_connect();
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
-        ESP_LOGW(TAG, "wifi down, retrying");
-        esp_wifi_connect();
+        // Back off 1, 2, 4 ... 30 s instead of hammering the access point while it is down.
+        int delay_s = retry_count < 5 ? 1 << retry_count : 30;
+        if (retry_count < 5) retry_count++;
+        ESP_LOGW(TAG, "wifi down, retrying in %d s", delay_s);
+        esp_timer_start_once(retry_timer, (uint64_t)delay_s * 1000000);
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
+        retry_count = 0;
         ESP_LOGI(TAG, "wifi up, ip " IPSTR, IP2STR(&((ip_event_got_ip_t *)data)->ip_info.ip));
         if (!ws) {
             web_start();
@@ -296,15 +312,20 @@ static void net_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     }
 }
 
-void ais_start(void)
+void ais_init(void)
 {
     // cJSON trees of the 100 KB snapshot go to PSRAM, internal RAM is scarce
     cJSON_Hooks hooks = {.malloc_fn = psram_malloc, .free_fn = heap_caps_free};
     cJSON_InitHooks(&hooks);
     lock = xSemaphoreCreateMutex();
-    ships = heap_caps_calloc(MAX_SHIPS, sizeof(ship_t), MALLOC_CAP_SPIRAM);
-    msg = heap_caps_malloc(MSG_MAX, MALLOC_CAP_SPIRAM);
-    ESP_ERROR_CHECK(nvs_flash_init());
+    ships = mem_psram_zero(MAX_SHIPS * sizeof(ship_t), "ship table");
+    msg = mem_psram(MSG_MAX, "websocket message");
+}
+
+void ais_start(void)
+{
+    const esp_timer_create_args_t targs = {.callback = retry_connect, .name = "wifi_retry"};
+    ESP_ERROR_CHECK(esp_timer_create(&targs, &retry_timer));
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
     esp_netif_create_default_wifi_sta();

@@ -11,3 +11,4 @@
 extern const float coast_pts[][2];          // lat, lon; rings stored back to back
 extern const uint16_t coast_ring_len[];     // points per ring
 extern const int coast_ring_count;
+extern const float coast_ring_bbox[][4];    // per ring: min lat, min lon, max lat, max lon

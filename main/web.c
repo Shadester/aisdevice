@@ -62,6 +62,10 @@ static esp_err_t shot_get(httpd_req_t *r)
     httpd_resp_set_type(r, "image/bmp");
     httpd_resp_send_chunk(r, (char *)hdr, sizeof(hdr));
     uint8_t *out = malloc(row * rows_per_chunk);
+    if (!out) {
+        free(buf);
+        return httpd_resp_send_err(r, HTTPD_500_INTERNAL_SERVER_ERROR, "out of memory");
+    }
     for (int y = 0; y < h; y += rows_per_chunk) {
         int n = h - y < rows_per_chunk ? h - y : rows_per_chunk;
         memset(out, 0, row * n);
@@ -151,6 +155,10 @@ static esp_err_t ota_post(httpd_req_t *r)
     if (esp_ota_begin(part, r->content_len, &h) != ESP_OK)
         return httpd_resp_send_err(r, HTTPD_500_INTERNAL_SERVER_ERROR, "ota begin failed");
     char *buf = malloc(4096);
+    if (!buf) {
+        esp_ota_abort(h);
+        return httpd_resp_send_err(r, HTTPD_500_INTERNAL_SERVER_ERROR, "out of memory");
+    }
     for (int left = r->content_len; left > 0;) {
         int n = httpd_req_recv(r, buf, left < 4096 ? left : 4096);
         if (n == HTTPD_SOCK_ERR_TIMEOUT) continue;

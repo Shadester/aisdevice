@@ -19,6 +19,7 @@ typedef struct {
     char flag[3], callsign[9], dest[21], eta[12];
 } ship_t;
 
+void ais_init(void);    // allocate the ship table; call before anything reads it (the UI)
 void ais_start(void);   // Wi-Fi + websocket client; ships fill the table in the background
 int ais_ship_count(void);
 int ais_snapshot(ship_t *out, int max);  // copies fresh ships with a position, returns count

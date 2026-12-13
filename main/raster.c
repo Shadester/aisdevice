@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "coast.h"
+#include "region.h"
 
 static void plot(uint16_t *px, int w, int h, int x, int y, uint16_t c)
 {
@@ -27,9 +28,17 @@ void raster_coast(uint16_t *px, const view_t *v, int16_t *cross, uint8_t *ccnt, 
     const int w = v->w, h = v->h;
     for (int i = 0; i < w * h; i++) px[i] = c.water;
     memset(ccnt, 0, h);
+    // View extent in degrees (plus a few px of margin). A ring entirely outside it adds no visible pixels, and its scanline
+    // crossings would only pair up at the clamped edges, so skipping it leaves the fill unchanged.
+    const float hy = (v->h / 2 + 4) / v->scale, hx = (v->w / 2 + 4) / (v->scale * COS_LAT);
     int k = 0;
     for (int r = 0; r < coast_ring_count; r++) {
         int n = coast_ring_len[r];
+        const float *bb = coast_ring_bbox[r];  // min lat, min lon, max lat, max lon
+        if (bb[2] < v->lat - hy || bb[0] > v->lat + hy || bb[3] < v->lon - hx || bb[1] > v->lon + hx) {
+            k += n;
+            continue;
+        }
         for (int i = 0; i < n; i++) {
             const float *a = coast_pts[k + i], *b = coast_pts[k + (i + 1) % n];
             float x0 = view_x(v, a[1]), y0 = view_y(v, a[0]), x1 = view_x(v, b[1]), y1 = view_y(v, b[0]);
