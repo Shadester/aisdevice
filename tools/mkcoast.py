@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+"""Turn an OSM coastline GeoJSON export into main/coast.c: closed land polygons for the SF Bay region.
+
+Export (browser): https://overpass-turbo.eu  query  [out:json][timeout:90];way["natural"="coastline"](37.35,-122.75,38.05,-122.15);out geom;
+then Export -> GeoJSON. Usage: tools/mkcoast.py export.geojson main/coast.c [tolerance_deg [south west north east]]
+The box must match the Overpass query bbox (default 37.35 -122.75 38.05 -122.15). Writes main/coast.c and main/coast.h.
+
+OSM rule: land is on the LEFT of a coastline way. Open chains are clipped to the region box and closed along
+the box boundary counter-clockwise, so every polygon encloses land and the device can even-odd scanline fill it.
+Data (c) OpenStreetMap contributors, ODbL.
+"""
+import json, math, sys
+
+LAT0, LAT1, LON0, LON1 = 37.35, 38.05, -122.75, -122.15   # region = the extract box
+W, H = LON1 - LON0, LAT1 - LAT0
+P = 2 * (W + H)
+
+
+def stitch(ways):
+    chains = [list(w) for w in ways]
+    merged = True
+    while merged:
+        merged = False
+        by_start = {}
+        for i, c in enumerate(chains):
+            by_start.setdefault(tuple(c[0]), []).append(i)
+        for i, c in enumerate(chains):
+            if tuple(c[0]) == tuple(c[-1]):
+                continue
+            for j in by_start.get(tuple(c[-1]), []):
+                if j != i and tuple(chains[j][0]) != tuple(chains[j][-1]) or (j != i and len(chains[j]) > 1):
+                    chains[i] = c + chains[j][1:]
+                    del chains[j]
+                    merged = True
+                    break
+            if merged:
+                break
+    return chains
+
+
+def clip_seg(p, q):
+    """Liang-Barsky against the region. Returns (a, b) clipped points or None. Boundary hits are set exactly."""
+    (x0, y0), (x1, y1) = p, q
+    dx, dy = x1 - x0, y1 - y0
+    t0, t1 = 0.0, 1.0
+    for pp, qq in ((-dx, x0 - LON0), (dx, LON1 - x0), (-dy, y0 - LAT0), (dy, LAT1 - y0)):
+        if pp == 0:
+            if qq < 0:
+                return None
+            continue
+        r = qq / pp
+        if pp < 0:
+            if r > t1: return None
+            t0 = max(t0, r)
+        else:
+            if r < t0: return None
+            t1 = min(t1, r)
+    a = (x0 + t0 * dx, y0 + t0 * dy)
+    b = (x0 + t1 * dx, y0 + t1 * dy)
+    snap = lambda v, lo, hi: lo if abs(v - lo) < 1e-12 else hi if abs(v - hi) < 1e-12 else v
+    return ((snap(a[0], LON0, LON1), snap(a[1], LAT0, LAT1)), (snap(b[0], LON0, LON1), snap(b[1], LAT0, LAT1)))
+
+
+def inside(p):
+    return LON0 <= p[0] <= LON1 and LAT0 <= p[1] <= LAT1
+
+
+def clip_chain(pts):
+    """Returns (pieces, whole). pieces: open polylines starting/ending on the box edge. whole: chain fully inside."""
+    if all(inside(p) for p in pts):
+        return [], pts
+    k = next(i for i, p in enumerate(pts) if not inside(p))   # rotate so we start outside (rings)
+    if tuple(pts[0]) == tuple(pts[-1]):
+        pts = pts[k:-1] + pts[:k + 1]
+    pieces, cur = [], []
+    for p, q in zip(pts, pts[1:]):
+        s = clip_seg(p, q)
+        if not s:
+            continue
+        a, b = s
+        if not cur:
+            cur = [a]
+        cur.append(b)
+        if b != tuple(q) and b != q:   # exited the box
+            pieces.append(cur)
+            cur = []
+    if cur:
+        pieces.append(cur)
+    return [pc for pc in pieces if len(pc) > 1], None
+
+
+def tpos(p):
+    x, y = p
+    if y == LAT0: return x - LON0
+    if x == LON1: return W + (y - LAT0)
+    if y == LAT1: return W + H + (LON1 - x)
+    if x == LON0: return 2 * W + H + (LAT1 - y)
+    raise ValueError("point not on boundary %r" % (p,))
+
+
+CORNERS = [(0.0, (LON0, LAT0)), (W, (LON1, LAT0)), (W + H, (LON1, LAT1)), (2 * W + H, (LON0, LAT1))]
+
+
+def close_pieces(pieces):
+    rings, used = [], [False] * len(pieces)
+    starts = sorted((tpos(pc[0]), i) for i, pc in enumerate(pieces))
+    for first in range(len(pieces)):
+        if used[first]:
+            continue
+        ring, i = [], first
+        while not used[i]:
+            used[i] = True
+            ring += pieces[i]
+            te = tpos(pieces[i][-1])
+            # next entry counter-clockwise from the exit
+            nxt = min((((ts - te) % P), j) for ts, j in starts if True)
+            d, j = nxt
+            ts = tpos(pieces[j][0])
+            for ct, cp in sorted(CORNERS, key=lambda c: (c[0] - te) % P):
+                if 0 < (ct - te) % P < d or (d == 0 and False):
+                    ring.append(cp)
+            i = j
+        rings.append(ring)
+    return rings
+
+
+def dp(pts, tol):
+    if len(pts) < 3:
+        return pts
+    (x1, y1), (x2, y2) = pts[0], pts[-1]
+    dx, dy = x2 - x1, y2 - y1
+    n = math.hypot(dx, dy) or 1e-12
+    d, i = max((abs(dy * (p[0] - x1) - dx * (p[1] - y1)) / n, k) for k, p in enumerate(pts[1:-1], 1))
+    if d <= tol:
+        return [pts[0], pts[-1]]
+    return dp(pts[:i + 1], tol)[:-1] + dp(pts[i:], tol)
+
+
+def simplify_ring(r, tol):
+    if len(r) < 4:
+        return r
+    k = max(range(len(r)), key=lambda i: math.hypot(r[i][0] - r[0][0], r[i][1] - r[0][1]))
+    return dp(r[:k + 1], tol)[:-1] + dp(r[k:] + [r[0]], tol)[:-1]
+
+
+def pip(rings, lat, lon):
+    n = False
+    for r in rings:
+        for (x0, y0), (x1, y1) in zip(r, r[1:] + r[:1]):
+            if (y0 > lat) != (y1 > lat) and lon < x0 + (lat - y0) * (x1 - x0) / (y1 - y0):
+                n = not n
+    return n
+
+
+# lat, lon, is_land   (sanity check of the whole pipeline, incl. the land-on-the-left assumption; points outside the box are skipped)
+CHECKS = [(37.8044, -122.2712, True), (37.8715, -122.2730, True), (37.7880, -122.4075, True), (37.860, -122.430, True),
+          (37.8190, -122.4786, False), (37.700, -122.600, False), (37.850, -122.400, False), (37.900, -122.430, False),
+          (38.2300, -122.6400, True), (37.4500, -122.6500, False), (38.3000, -122.2900, True)]  # Petaluma, off Half Moon Bay, Napa
+
+
+def main():
+    global LAT0, LAT1, LON0, LON1, W, H, P, CORNERS
+    src, out = sys.argv[1], sys.argv[2]
+    tol = float(sys.argv[3]) if len(sys.argv) > 3 else 0.0002
+    if len(sys.argv) > 7:
+        LAT0, LON0, LAT1, LON1 = (float(v) for v in sys.argv[4:8])
+        W, H = LON1 - LON0, LAT1 - LAT0
+        P = 2 * (W + H)
+        CORNERS = [(0.0, (LON0, LAT0)), (W, (LON1, LAT0)), (W + H, (LON1, LAT1)), (2 * W + H, (LON0, LAT1))]
+    ways = []
+    for f in json.load(open(src))["features"]:
+        g = f["geometry"]
+        if g["type"] == "LineString":
+            ways.append([tuple(p) for p in g["coordinates"]])
+        elif g["type"] == "Polygon":
+            ways.append([tuple(p) for p in g["coordinates"][0]])
+    pieces, rings = [], []
+    for c in stitch(ways):
+        pcs, whole = clip_chain(c)
+        pieces += pcs
+        if whole is not None:
+            if tuple(whole[0]) == tuple(whole[-1]):
+                rings.append(whole[:-1])
+            else:
+                print("warning: open chain inside the box, dropped (%d pts)" % len(whole))
+    pieces = [dp(p, tol) for p in pieces]
+    rings = [simplify_ring(r, tol) for r in rings]
+    rings = [r for r in rings if len(r) >= 3] + [simplify_ring(r, tol) for r in close_pieces(pieces)]
+    for lat, lon, land in CHECKS:
+        if not (LAT0 <= lat <= LAT1 and LON0 <= lon <= LON1):
+            continue
+        assert pip(rings, lat, lon) == land, "selftest failed at %.4f,%.4f expected %s" % (lat, lon, "land" if land else "water")
+    with open(out, "w") as o:
+        o.write("// Generated by tools/mkcoast.py from OpenStreetMap coastline (ODbL, (c) OpenStreetMap contributors).\n")
+        o.write("// Closed land polygons (even-odd fill), region %.2f..%.2f N, %.2f..%.2f E.\n" % (LAT0, LAT1, LON0, LON1))
+        o.write('#include "coast.h"\n\nconst float coast_pts[][2] = {  // lat, lon\n')
+        for r in rings:
+            o.write("".join("{%.5ff,%.5ff}," % (p[1], p[0]) for p in r) + "\n")
+        o.write("};\nconst uint16_t coast_ring_len[] = {" + ",".join(str(len(r)) for r in rings) + "};\n")
+        o.write("const int coast_ring_count = %d;\n" % len(rings))
+    with open(out.rsplit("/", 1)[0] + "/coast.h" if "/" in out else "coast.h", "w") as h:
+        h.write("#pragma once\n#include <stdint.h>\n\n// Generated by tools/mkcoast.py.\n")
+        h.write("#define COAST_LAT0 %.4ff  // extent of the polygon data\n#define COAST_LAT1 %.4ff\n" % (LAT0, LAT1))
+        h.write("#define COAST_LON0 %.4ff\n#define COAST_LON1 %.4ff\n\n" % (LON0, LON1))
+        h.write("// Closed land polygons (implicitly closed, even-odd fill).\n")
+        h.write("extern const float coast_pts[][2];          // lat, lon; rings stored back to back\n")
+        h.write("extern const uint16_t coast_ring_len[];     // points per ring\nextern const int coast_ring_count;\n")
+    print("%d rings, %d points, selftest ok" % (len(rings), sum(len(r) for r in rings)))
+
+
+if __name__ == "__main__":
+    main()
