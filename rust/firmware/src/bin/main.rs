@@ -72,11 +72,31 @@ fn lcd_reset(i2c: &mut impl embedded_hal::i2c::I2c) {
     }
 }
 
-/// FT6336: reg 2 = number of touches, then 6 bytes per point (x hi/lo, y hi/lo, ...). Native 320x480 frame.
-fn read_touch(i2c: &mut impl embedded_hal::i2c::I2c) -> Option<(u16, u16)> {
-    let mut b = [0u8; 5];
+/// One reading of the FT6336 (native 320x480 frame).
+struct Touch {
+    x: i32,
+    y: i32,
+    /// distance between two fingers, 0 with fewer than two (rotation independent)
+    pinch: i32,
+}
+
+/// FT6336: reg 2 = number of touches, then 6 bytes per point (x hi/lo, y hi/lo, 2 more); the chip tracks two points.
+fn read_touch(i2c: &mut impl embedded_hal::i2c::I2c) -> Option<Touch> {
+    let mut b = [0u8; 12];
     i2c.write_read(TOUCH_ADDR, &[2], &mut b).ok()?;
-    (b[0] & 0x0f != 0).then(|| ((u16::from(b[1] & 0x0f) << 8) | u16::from(b[2]), (u16::from(b[3] & 0x0f) << 8) | u16::from(b[4])))
+    let n = b[0] & 0x0f;
+    if n == 0 || n > 2 {
+        return None;
+    }
+    let pt = |o: usize| ((i32::from(b[o] & 0x0f) << 8) | i32::from(b[o + 1]), (i32::from(b[o + 2] & 0x0f) << 8) | i32::from(b[o + 3]));
+    let (x, y) = pt(1);
+    let pinch = if n == 2 {
+        let (x2, y2) = pt(7);
+        libm::sqrtf(((x2 - x) * (x2 - x) + (y2 - y) * (y2 - y)) as f32) as i32
+    } else {
+        0
+    };
+    Some(Touch { x, y, pinch })
 }
 
 #[esp_rtos::main]
@@ -162,13 +182,16 @@ async fn main(spawner: Spawner) -> ! {
             }
         }
         match read_touch(&mut touch_dev) {
-            Some((x, y)) => {
-                let (x, y) = touch_to_ui(app.rot, x as i32, y as i32);
+            Some(t) => {
+                let (x, y) = touch_to_ui(app.rot, t.x, t.y);
                 if pressed {
                     app.moved(x, y);
                 } else {
                     app.down(x, y);
                     pressed = true;
+                }
+                if t.pinch > 0 {
+                    app.pinch(t.pinch, Instant::now().as_millis());
                 }
                 last = (x, y);
             }

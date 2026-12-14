@@ -58,19 +58,25 @@ fn bbox() -> String {
 pub async fn snapshot_task(stack: Stack<'static>) {
     stack.wait_config_up().await;
     let mut body = Vec::<u8>::with_capacity(SNAP_MAX);
+    let mut wait = SNAP_EVERY;
     loop {
         match fetch_snapshot(stack, &mut body).await {
             Ok(()) => {
+                wait = SNAP_EVERY;
                 let json = core::str::from_utf8(&body).unwrap_or("");
                 let mut guard = SHIPS.lock().await;
                 let n = parse::load_snapshot(guard.as_mut().unwrap(), json, aiscore::ships::STALE_US / 2, now_us());
                 info!("snapshot: {n} vessels ({} KB)", body.len() / 1024);
             }
-            Err(e) => warn!("snapshot failed: {e}"),
+            Err(e) => {
+                // without a snapshot only the ships that happen to broadcast show up: try again soon, not in 10 minutes
+                warn!("snapshot failed: {e}, retrying in 20 s");
+                wait = Duration::from_secs(20);
+            }
         }
         FIRST_SNAPSHOT_DONE.signal(());
         info!("heap: {} bytes free, {} used", esp_alloc::HEAP.free(), esp_alloc::HEAP.used());
-        Timer::after(SNAP_EVERY).await;
+        Timer::after(wait).await;
     }
 }
 

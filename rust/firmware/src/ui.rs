@@ -109,6 +109,9 @@ pub struct App {
     page: Page,
     selected: u32,
     drag: Option<Drag>,
+    /// two-finger zoom: (finger distance at the start, zoom at the start)
+    pinch: Option<(i32, f32)>,
+    last_pinch_ms: u64,
     scroll: i32,
     list: Vec<usize>, // indices into `ships`, sorted for the list page
     pub dirty: bool,
@@ -153,6 +156,8 @@ impl App {
             page: Page::Map,
             selected: 0,
             drag: None,
+            pinch: None,
+            last_pinch_ms: 0,
             scroll: 0,
             list: Vec::new(),
             dirty: true,
@@ -228,6 +233,9 @@ impl App {
     }
 
     pub fn moved(&mut self, x: i32, y: i32) {
+        if self.pinch.is_some() {
+            return; // one finger left after a pinch: ignore until release
+        }
         let page = self.page;
         let Some(d) = self.drag.as_mut() else { return };
         d.dx = x - d.x0;
@@ -260,7 +268,32 @@ impl App {
         self.scroll = (self.scroll + dy).clamp(0, max);
     }
 
+    /// Two fingers on the map: zoom about the view centre by the change in finger distance (re-rendered at most every 100 ms).
+    pub fn pinch(&mut self, dist: i32, now_ms: u64) {
+        if self.page != Page::Map {
+            return;
+        }
+        let (d0, zf0) = *self.pinch.get_or_insert_with(|| (dist.max(20), self.view.zf));
+        if self.drag.take().is_some() {
+            self.dirty = true; // a drag that turned into a pinch: drop the shifted preview
+        }
+        let nz = (zf0 + libm::log2f(dist as f32 / d0 as f32)).clamp(0.0, ZOOM_MAX);
+        if (nz - self.view.zf).abs() > 0.03 && now_ms.saturating_sub(self.last_pinch_ms) > 100 {
+            self.last_pinch_ms = now_ms;
+            self.view.set_zoom(nz);
+            self.view.clamp();
+            self.render_map();
+        }
+    }
+
     pub fn up(&mut self, x: i32, y: i32) {
+        if self.pinch.take().is_some() {
+            self.view.set_zoom(self.view.zf); // final render at the exact zoom
+            self.view.clamp();
+            self.render_map();
+            self.drag = None;
+            return;
+        }
         let Some(d) = self.drag.take() else { return };
         self.dirty = true;
         match self.page {
