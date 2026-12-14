@@ -610,18 +610,7 @@ impl App {
                 let _ = write!(l, "Heading {}\u{b0}", s.heading);
             });
         }
-        let (qr_px, pad, text_w, lh) = (140, 8, 140, 17);
-        let card_w = pad + text_w + 8 + qr_px + pad;
-        let card_h = (pad * 2 + 22 + lines.len() as i32 * lh).max(pad * 2 + qr_px);
-        let (x0, y0) = (4, self.h - card_h - 4);
-        cv.rrect(x0, y0, card_w, card_h, 10.0, WHITE);
-        let name: &str = if s.name.is_empty() { "(no name yet)" } else { &s.name };
-        let name: String<40> = cv.fit(Weight::SemiBold, 16, name, text_w);
-        cv.text(x0 + pad, y0 + pad, Weight::SemiBold, 16, BLACK, &name);
-        for (i, l) in lines.iter().enumerate() {
-            let l: String<40> = cv.fit(Weight::Regular, 13, l, text_w);
-            cv.text(x0 + pad, y0 + pad + 24 + i as i32 * lh, Weight::Regular, 13, INK, &l);
-        }
+        let (qr_px, pad, text_w, lh, head) = (140, 8, 140, 17, 26);
         // QR to the ship's VesselFinder details page (needs an IMO); ships without one fall back to the map on the MMSI
         let mut url: String<64> = String::new();
         if s.imo != 0 {
@@ -631,16 +620,29 @@ impl App {
         }
         let mut temp = [0u8; Version::MAX.buffer_len()];
         let mut out = [0u8; Version::MAX.buffer_len()];
-        if let Ok(qr) = QrCode::encode_text(&url, &mut temp, &mut out, QrCodeEcc::Low, Version::MIN, Version::new(8), None, true) {
-            let n = qr.size();
-            let scale = (qr_px - 8) / (n + 8).max(1); // 4 module quiet zone each side
-            let side = (n + 8) * scale;
-            let (qx, qy) = (x0 + pad + text_w + 8 + (qr_px - side) / 2, y0 + (card_h - side) / 2);
-            cv.fill(qx, qy, side, side, WHITE);
+        let qr = QrCode::encode_text(&url, &mut temp, &mut out, QrCodeEcc::Low, Version::MIN, Version::new(8), None, true).ok();
+        // module size with a 4-module quiet zone each side; the card is white, so the quiet zone needs no fill
+        let (n, scale) = qr.as_ref().map_or((0, 0), |q| (q.size(), (qr_px - 8) / (q.size() + 8).max(1)));
+        let card_w = pad + text_w + 8 + qr_px + pad;
+        // the name is the card's header across the full width; details on the left and the QR on the right below it
+        let body_h = (lines.len() as i32 * lh).max(n * scale);
+        let card_h = pad + head + body_h + pad;
+        let (x0, y0) = (4, self.h - card_h - 4);
+        cv.rrect(x0, y0, card_w, card_h, 10.0, WHITE);
+        let name: &str = if s.name.is_empty() { "(no name yet)" } else { &s.name };
+        let name: String<40> = cv.fit(Weight::SemiBold, 16, name, card_w - 2 * pad);
+        cv.text(x0 + pad, y0 + pad, Weight::SemiBold, 16, BLACK, &name);
+        let body_y = y0 + pad + head;
+        for (i, l) in lines.iter().enumerate() {
+            let l: String<40> = cv.fit(Weight::Regular, 13, l, text_w);
+            cv.text(x0 + pad, body_y + i as i32 * lh, Weight::Regular, 13, INK, &l);
+        }
+        if let Some(qr) = qr {
+            let qx = x0 + card_w - pad - n * scale - 4; // right-aligned, modules level with the first detail line
             for my in 0..n {
                 for mx in 0..n {
                     if qr.get_module(mx, my) {
-                        cv.fill(qx + (mx + 4) * scale, qy + (my + 4) * scale, scale, scale, BLACK);
+                        cv.fill(qx + mx * scale, body_y + my * scale, scale, scale, BLACK);
                     }
                 }
             }

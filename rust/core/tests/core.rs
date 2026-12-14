@@ -300,3 +300,18 @@ fn antialiasing() {
     line(&mut px, 40, 40, -10.0, -10.0, 50.0, 50.0, 3.0, 0xFFFF);
     fill_circle(&mut px, 40, 40, 39.0, 0.0, 6.0, 0xFFFF);
 }
+
+#[test]
+fn json_escapes() {
+    use aiscore::feed::*;
+    assert_eq!(unescape::<32>(r"XX XXX\u003eUS OAK").as_str(), "XX XXX>US OAK");
+    assert_eq!(unescape::<32>(r#"A \"B\" C\\D\/E"#).as_str(), r#"A "B" C\D/E"#);
+    assert_eq!(unescape::<32>("plain").as_str(), "plain");
+    assert_eq!(unescape::<32>(r"bad \u00zz end").as_str(), "bad  end"); // malformed escape dropped, rest kept
+    // through the snapshot parser: the destination comes out decoded
+    let mut t = aiscore::ships::ShipTable::new();
+    let json = r#"{"features":[{"geometry":{"coordinates":[-122.4,37.8]},"properties":{"mmsi":1,"name":"A\u0026B","destination":"US LAX\u003eUS OAK"}}]}"#;
+    assert_eq!(load_snapshot(&mut t, json, 0, 1_000_000), 1);
+    let s = t.iter_fresh(1_000_000).next().unwrap();
+    assert_eq!((s.name.as_str(), s.dest.as_str()), ("A&B", "US LAX>US OAK"));
+}

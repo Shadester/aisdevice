@@ -4,6 +4,40 @@ use serde::Deserialize;
 
 use crate::ships::{set_str, Position, Ship, ShipTable};
 
+/// serde-json-core hands out borrowed strings without processing escapes ("\u003e" stays six characters). Decode them:
+/// `\uXXXX` (BMP), `\"`, `\\`, `\/`, `\n`, `\t`, `\r`, `\b`, `\f`. Anything malformed is copied as is.
+pub fn unescape<const N: usize>(raw: &str) -> heapless::String<N> {
+    let mut out = heapless::String::new();
+    let mut chars = raw.chars();
+    while let Some(c) = chars.next() {
+        let decoded = if c != '\\' {
+            Some(c)
+        } else {
+            match chars.next() {
+                Some('u') => {
+                    let hex: heapless::String<4> = chars.by_ref().take(4).collect();
+                    u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32)
+                }
+                Some('n') => Some('\n'),
+                Some('t') => Some('\t'),
+                Some('r') => Some('\r'),
+                Some('b') | Some('f') => Some(' '),
+                other => other, // \" \\ \/ and anything unknown: the character itself
+            }
+        };
+        if let Some(d) = decoded {
+            if out.push(d).is_err() {
+                break;
+            }
+        }
+    }
+    out
+}
+
+fn set_json<const N: usize>(dst: &mut heapless::String<N>, raw: &str) {
+    set_str(dst, &unescape::<64>(raw));
+}
+
 // ---- websocket events ----
 
 #[derive(Deserialize)]
@@ -89,7 +123,9 @@ pub fn handle_event(table: &mut ShipTable, json: &str, now_us: i64) -> Handled {
     let Ok((ev, _)) = serde_json_core::from_str::<Event>(json) else { return Handled::Bad };
     let (Some(mmsi), "event") = (ev.mmsi, ev.kind) else { return Handled::Other };
     let m = ev.message.unwrap_or_default();
-    let name = m.name.or_else(|| m.report_a.as_ref().and_then(|a| a.name));
+    let name_raw = m.name.or_else(|| m.report_a.as_ref().and_then(|a| a.name));
+    let name_buf: Option<heapless::String<32>> = name_raw.map(unescape);
+    let name = name_buf.as_deref();
     let p = Position {
         lat: ev.lat.unwrap_or(f32::NAN),
         lon: ev.lon.unwrap_or(f32::NAN),
@@ -122,10 +158,10 @@ pub fn handle_event(table: &mut ShipTable, json: &str, now_us: i64) -> Handled {
         s.nav = n as u8;
     }
     if let Some(c) = call {
-        set_str(&mut s.callsign, c);
+        set_json(&mut s.callsign, c);
     }
     if let Some(d) = m.destination {
-        set_str(&mut s.dest, d);
+        set_json(&mut s.dest, d);
     }
     Handled::Updated(mmsi as u32)
 }
@@ -216,12 +252,13 @@ pub fn load_snapshot(table: &mut ShipTable, json: &str, age_us: i64, now_us: i64
             return;
         }
         let [lon, lat] = feat.geometry.coordinates;
+        let name: Option<heapless::String<32>> = p.name.map(unescape);
         let position = Position {
             lat: lat as f32,
             lon: lon as f32,
             sog: p.sog.unwrap_or(f32::NAN),
             cog: p.cog.unwrap_or(f32::NAN),
-            name: p.name,
+            name: name.as_deref(),
         };
         let Some(s) = table.upsert(mmsi as u32, &position, age_us, now_us) else { return };
         if let Some(t) = pos(p.ship_type) {
@@ -246,16 +283,16 @@ pub fn load_snapshot(table: &mut ShipTable, json: &str, age_us: i64, now_us: i64
             s.nav = v as u8;
         }
         if let Some(v) = p.flag {
-            set_str(&mut s.flag, v);
+            set_json(&mut s.flag, v);
         }
         if let Some(v) = p.callsign {
-            set_str(&mut s.callsign, v);
+            set_json(&mut s.callsign, v);
         }
         if let Some(v) = p.destination {
-            set_str(&mut s.dest, v);
+            set_json(&mut s.dest, v);
         }
         if let Some(v) = p.eta {
-            set_str(&mut s.eta, v);
+            set_json(&mut s.eta, v);
         }
         n += 1;
     });
