@@ -16,6 +16,16 @@ const PASS: &str = env!("WIFI_PASS");
 pub static LEAVE: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 pub static LEFT: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
+/// Join diagnostics for `GET /status`.
+pub mod stats {
+    use core::sync::atomic::AtomicU32;
+    pub static ATTEMPTS: AtomicU32 = AtomicU32::new(0);
+    /// seconds since boot when the last join succeeded (0 = never)
+    pub static JOINED_S: AtomicU32 = AtomicU32::new(0);
+    pub static LAST_FAIL: embassy_sync::blocking_mutex::Mutex<embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex, core::cell::RefCell<heapless::String<48>>> =
+        embassy_sync::blocking_mutex::Mutex::new(core::cell::RefCell::new(heapless::String::new()));
+}
+
 static RESOURCES: StaticCell<StackResources<8>> = StaticCell::new();
 
 pub fn start(spawner: Spawner, mut controller: WifiController<'static>, seed: u64) -> Stack<'static> {
@@ -36,9 +46,11 @@ pub fn start(spawner: Spawner, mut controller: WifiController<'static>, seed: u6
 async fn wifi_task(mut controller: WifiController<'static>) {
     let mut failures = 0u32;
     loop {
+        stats::ATTEMPTS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         match controller.connect_async().await {
             Ok(info) => {
                 failures = 0;
+                stats::JOINED_S.store((embassy_time::Instant::now().as_secs() as u32).max(1), core::sync::atomic::Ordering::Relaxed);
                 info!("wifi connected to {:?}", info.ssid);
                 match select(controller.wait_for_disconnect_async(), LEAVE.wait()).await {
                     Either::First(_) => warn!("wifi disconnected"),
@@ -50,6 +62,12 @@ async fn wifi_task(mut controller: WifiController<'static>) {
                 }
             }
             Err(e) => {
+                stats::LAST_FAIL.lock(|s| {
+                    use core::fmt::Write;
+                    let mut s = s.borrow_mut();
+                    s.clear();
+                    let _ = write!(s, "{:?}", e);
+                });
                 let delay = 1u64 << failures.min(5);
                 failures += 1;
                 warn!("wifi connect failed ({e:?}), retrying in {}s", delay.min(30));

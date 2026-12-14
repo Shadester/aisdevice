@@ -96,9 +96,9 @@ async fn respond(sock: &mut TcpSocket<'_>, status: &str, ctype: &str, body: &[u8
 #[embassy_executor::task(pool_size = 2)]
 pub async fn http_task(stack: Stack<'static>) {
     stack.wait_config_up().await;
-    let mut rx = vec![0u8; 4096];
-    let mut tx = vec![0u8; 4096];
-    let mut buf = vec![0u8; 2048];
+    let mut rx = crate::mem::psram(4096);
+    let mut tx = crate::mem::psram(4096);
+    let mut buf = crate::mem::psram(2048);
     // one socket per task, reused: creating a socket per request leaked stack socket slots
     let mut sock = TcpSocket::new(stack, &mut rx, &mut tx);
     sock.set_timeout(Some(Duration::from_secs(30)));
@@ -138,6 +138,22 @@ async fn handle(sock: &mut TcpSocket<'_>, buf: &mut [u8]) -> Result<(), &'static
                 Timer::after(Duration::from_millis(400)).await; // let the UI apply it before reading back
             }
             let json = VIEW_JSON.lock().await.clone();
+            respond(sock, "200 OK", "application/json", json.as_bytes()).await
+        }
+        ("GET", "/status") => {
+            use crate::feed::stats::*;
+            use core::sync::atomic::Ordering::Relaxed;
+            let now = crate::feed::now_us();
+            let age = |t: u32| if t == 0 { -1 } else { now / 1_000_000 + 1 - t as i64 };
+            let ships = crate::feed::SHIPS.lock().await.as_ref().map_or(0, |t| t.count(now));
+            let json = alloc::format!(
+                "{{\"uptime_s\":{},\"ships\":{},\"ws_step\":{},\"ws_connects\":{},\"ws_events\":{},\"ws_last_s\":{},\"snap_step\":{},\"snap_ok\":{},\"snap_fail\":{},\"snap_vessels\":{},\"snap_last_s\":{},\"heap_free\":{},\"heap_internal_free\":{},\"wifi_attempts\":{},\"wifi_joined_s\":{},\"wifi_last_fail\":\"{}\"}}\n",
+                now / 1_000_000, ships, WS_STEP.load(Relaxed), WS_CONNECTS.load(Relaxed), WS_EVENTS.load(Relaxed), age(WS_LAST_S.load(Relaxed)),
+                SNAP_STEP.load(Relaxed), SNAP_OK.load(Relaxed), SNAP_FAIL.load(Relaxed), SNAP_VESSELS.load(Relaxed), age(SNAP_LAST_S.load(Relaxed)),
+                esp_alloc::HEAP.free(), esp_alloc::HEAP.free_caps(esp_alloc::MemoryCapability::Internal.into()),
+                crate::net::stats::ATTEMPTS.load(Relaxed), crate::net::stats::JOINED_S.load(Relaxed),
+                crate::net::stats::LAST_FAIL.lock(|s| s.borrow().clone())
+            );
             respond(sock, "200 OK", "application/json", json.as_bytes()).await
         }
         ("GET", "/select") => match q_str(query(&req.path), "mmsi").and_then(|m| m.parse::<u32>().ok()) {

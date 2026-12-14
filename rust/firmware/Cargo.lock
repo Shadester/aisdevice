@@ -61,6 +61,7 @@ name = "aisfw"
 version = "0.1.0"
 dependencies = [
  "aiscore",
+ "allocator-api2",
  "critical-section",
  "embassy-executor",
  "embassy-futures",

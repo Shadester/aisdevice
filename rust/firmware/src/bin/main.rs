@@ -12,7 +12,6 @@ use embassy_time::{Duration, Instant, Timer};
 use embedded_graphics::{
     pixelcolor::{raw::RawU16, Rgb565},
     prelude::*,
-    primitives::Rectangle,
 };
 use embedded_hal_bus::{i2c::CriticalSectionDevice, spi::{ExclusiveDevice}};
 use esp_backtrace as _;
@@ -45,6 +44,8 @@ mod net;
 mod feed;
 #[path = "../rng.rs"]
 mod rng;
+#[path = "../mem.rs"]
+mod mem;
 #[path = "../web.rs"]
 mod web;
 #[path = "../ui.rs"]

@@ -79,6 +79,7 @@ qrcodegen-no-heap = "1"
 libm = "0.2"
 embedded-storage = "0.3"
 embassy-futures = "0.1.2"
+allocator-api2 = { version = "0.3", default-features = false, features = ["alloc"] }
 
 
 # For fine tuning these settings, please refer to https://doc.rust-lang.org/cargo/reference/profiles.html

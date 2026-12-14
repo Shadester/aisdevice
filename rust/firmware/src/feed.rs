@@ -19,6 +19,23 @@ pub static SHIPS: Mutex<CriticalSectionRawMutex, Option<ShipTable>> = Mutex::new
 /// Set once the first snapshot attempt is over: two TLS handshakes at the same time did not finish on this RAM budget.
 static FIRST_SNAPSHOT_DONE: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
+/// Health counters for `GET /status`: the serial log is not always readable.
+pub mod stats {
+    use core::sync::atomic::AtomicU32;
+    pub static WS_CONNECTS: AtomicU32 = AtomicU32::new(0);
+    pub static WS_EVENTS: AtomicU32 = AtomicU32::new(0);
+    /// seconds since boot + 1 of the last event (0 = never); no 64-bit atomics on Xtensa
+    pub static WS_LAST_S: AtomicU32 = AtomicU32::new(0);
+    /// last thing the websocket task did, as a short code (see `stream_task`)
+    pub static WS_STEP: AtomicU32 = AtomicU32::new(0);
+    pub static SNAP_OK: AtomicU32 = AtomicU32::new(0);
+    pub static SNAP_FAIL: AtomicU32 = AtomicU32::new(0);
+    pub static SNAP_LAST_S: AtomicU32 = AtomicU32::new(0);
+    pub static SNAP_VESSELS: AtomicU32 = AtomicU32::new(0);
+    pub static SNAP_STEP: AtomicU32 = AtomicU32::new(0);
+}
+use core::sync::atomic::Ordering::Relaxed;
+
 const MSG_MAX: usize = 16 * 1024;
 const SNAP_MAX: usize = 320 * 1024;
 const SNAP_EVERY: Duration = Duration::from_secs(10 * 60);
@@ -33,14 +50,14 @@ macro_rules! open_tls {
     ($stack:expr, $rng:expr, $tls:ident) => {
         let addr = *$stack.dns_query(HOST, DnsQueryType::A).await.map_err(|_| "dns")?.first().ok_or("dns empty")?;
         info!("{HOST} = {addr}");
-        let mut tcp_rx = vec![0u8; 4096];
-        let mut tcp_tx = vec![0u8; 2048];
+        let mut tcp_rx = crate::mem::psram(4096);
+        let mut tcp_tx = crate::mem::psram(2048);
         let mut socket = TcpSocket::new($stack, &mut tcp_rx, &mut tcp_tx);
         socket.set_timeout(Some(Duration::from_secs(60)));
         socket.connect((addr, 443)).await.map_err(|_| "tcp connect")?;
         info!("tcp connected");
-        let mut read_buf = vec![0u8; 16640];
-        let mut write_buf = vec![0u8; 2048];
+        let mut read_buf = crate::mem::psram(16640);
+        let mut write_buf = crate::mem::psram(2048);
         let config = TlsConfig::new().with_server_name(HOST);
         let mut $tls = TlsConnection::new(socket, &mut read_buf, &mut write_buf);
         $tls.open(TlsContext::new(&config, UnsecureProvider::new::<Aes128GcmSha256>($rng))).await.map_err(|_| "tls handshake")?;
@@ -60,22 +77,29 @@ pub async fn snapshot_task(stack: Stack<'static>) {
     let mut body = Vec::<u8>::with_capacity(SNAP_MAX);
     let mut wait = SNAP_EVERY;
     loop {
+        stats::SNAP_STEP.store(1, Relaxed); // fetching
         match fetch_snapshot(stack, &mut body).await {
             Ok(()) => {
+                stats::SNAP_STEP.store(2, Relaxed); // parsing
                 wait = SNAP_EVERY;
                 let json = core::str::from_utf8(&body).unwrap_or("");
                 let mut guard = SHIPS.lock().await;
                 let n = parse::load_snapshot(guard.as_mut().unwrap(), json, aiscore::ships::STALE_US / 2, now_us());
                 info!("snapshot: {n} vessels ({} KB)", body.len() / 1024);
+                stats::SNAP_OK.fetch_add(1, Relaxed);
+                stats::SNAP_VESSELS.store(n as u32, Relaxed);
+                stats::SNAP_LAST_S.store((now_us() / 1_000_000) as u32 + 1, Relaxed);
             }
             Err(e) => {
                 // without a snapshot only the ships that happen to broadcast show up: try again soon, not in 10 minutes
                 warn!("snapshot failed: {e}, retrying in 20 s");
+                stats::SNAP_FAIL.fetch_add(1, Relaxed);
                 wait = Duration::from_secs(20);
             }
         }
         FIRST_SNAPSHOT_DONE.signal(());
         info!("heap: {} bytes free, {} used", esp_alloc::HEAP.free(), esp_alloc::HEAP.used());
+        stats::SNAP_STEP.store(3, Relaxed); // sleeping
         Timer::after(wait).await;
     }
 }
@@ -87,7 +111,7 @@ async fn fetch_snapshot(stack: Stack<'static>, body: &mut Vec<u8>) -> Result<(),
     tls.write_all(req.as_bytes()).await.map_err(|_| "write")?;
     tls.flush().await.map_err(|_| "flush")?;
     body.clear();
-    let mut chunk = vec![0u8; 4096];
+    let mut chunk = crate::mem::psram(4096);
     loop {
         match tls.read(&mut chunk).await {
             Ok(0) | Err(_) => break, // close_notify or reset: end of body
@@ -116,12 +140,14 @@ pub async fn stream_task(stack: Stack<'static>) {
     let mut failures = 0u32;
     loop {
         let started = Instant::now();
+        stats::WS_STEP.store(1, Relaxed); // connecting
         match stream(stack).await {
             Ok(()) => warn!("feed closed by the server"),
             Err(e) => warn!("feed error: {e}"),
         }
         // Open Waters allows 10 connects a minute: back off 5, 10, 20 .. 60 s, reset after a connection that lasted
         failures = if started.elapsed() > Duration::from_secs(60) { 0 } else { failures + 1 };
+        stats::WS_STEP.store(9, Relaxed); // backing off
         Timer::after(Duration::from_secs((5u64 << failures.min(4)).min(60))).await;
     }
 }
@@ -180,6 +206,8 @@ async fn stream(stack: Stack<'static>) -> Result<(), &'static str> {
     let sub = alloc::format!("{{\"type\":\"subscribe\",\"bbox\":[[{}]]}}", bbox());
     send_frame(&mut tls, 1, sub.as_bytes(), rng.random().to_le_bytes()).await?;
     info!("feed connected");
+    stats::WS_CONNECTS.fetch_add(1, Relaxed);
+    stats::WS_STEP.store(2, Relaxed); // streaming
 
     let mut msg: Vec<u8> = Vec::with_capacity(MSG_MAX);
     let mut oversized = false;
@@ -222,6 +250,8 @@ async fn stream(stack: Stack<'static>) -> Result<(), &'static str> {
                 } else {
                     oversized = true;
                 }
+                stats::WS_EVENTS.fetch_add(1, Relaxed);
+                stats::WS_LAST_S.store((now_us() / 1_000_000) as u32 + 1, Relaxed);
                 if fin && opcode != 2 && !oversized {
                     if let Ok(text) = core::str::from_utf8(&msg) {
                         let mut guard = SHIPS.lock().await;
