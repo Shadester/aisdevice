@@ -20,4 +20,10 @@ Logs: `cat <port>` (do not use `espflash monitor`: reconnecting resets the chip)
 
 ## Status
 
-Done: `aiscore`, board bring-up (I2C, TCA9554 reset, ST7796, FT6336 touch), map on screen (45 ms render, 118 ms to compose and send, live drag, +/- zoom) with placeholder ships. Next: Wi-Fi + TLS + websocket feed, then ship card, list, filter, rotation, HTTP server and OTA.
+Done: `aiscore` (view, rasterizer, ship text, filter, ship table, feed parsing), board bring-up, map on screen with pan and zoom, Wi-Fi (reconnect with backoff), TLS 1.3, REST snapshot and websocket feed: live ships on the map.
+
+Known gaps against the C firmware:
+
+- **TLS certificates are not verified** (`UnsecureProvider` in `embedded-tls`). The feed is public data, but a man in the middle could feed fake ships. TODO: verify against the ISRG roots.
+- Two TLS handshakes at once did not finish on the RAM budget, so the first snapshot runs before the websocket connects, and the 10-minute snapshot refresh may overlap with the open websocket (not yet observed to fail).
+- Not ported yet: ship card + QR code, ship list, filter page, auto-rotation, status text, HTTP server (OTA, screenshot, debug endpoints).

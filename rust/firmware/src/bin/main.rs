@@ -47,8 +47,10 @@ esp_bootloader_esp_idf::esp_app_desc!();
 
 #[path = "../net.rs"]
 mod net;
-#[path = "../probe.rs"]
-mod probe;
+#[path = "../feed.rs"]
+mod feed;
+#[path = "../rng.rs"]
+mod rng;
 
 const TCA_ADDR: u8 = 0x20;
 const TCA_LCD_RST_BIT: u8 = 1; // expander pin 1 (LCD Wizard claims 0; Waveshare demo uses 1)
@@ -114,11 +116,14 @@ async fn main(spawner: Spawner) -> ! {
     let controller = esp_radio::wifi::WifiController::new(p.WIFI, Default::default()).expect("wifi");
     let rng = esp_hal::rng::Rng::new();
     let stack = net::start(spawner, controller, (u64::from(rng.random()) << 32) | u64::from(rng.random()));
-    spawner.spawn(probe_task(stack, rng).unwrap());
+    *feed::SHIPS.lock().await = Some(aiscore::ships::ShipTable::new());
+    spawner.spawn(feed::stream_task(stack).unwrap());
+    spawner.spawn(feed::snapshot_task(stack).unwrap());
 
     let mut app = App::new();
     app.render_map();
     app.present(&mut display);
+    let mut last_refresh = Instant::now();
 
     let mut touch_dev = CriticalSectionDevice::new(bus);
     let mut down: Option<(i32, i32)> = None; // where the finger went down
@@ -151,6 +156,11 @@ async fn main(spawner: Spawner) -> ! {
                 }
             }
         }
+        if down.is_none() && last_refresh.elapsed() >= Duration::from_secs(2) {
+            last_refresh = Instant::now();
+            app.refresh_ships().await;
+            app.present(&mut display);
+        }
         Timer::after(Duration::from_millis(5)).await;
     }
 }
@@ -162,20 +172,6 @@ const COLORS: Colors = Colors { water: rgb565(0xDCEBF7), land: rgb565(0xE2EED6),
 const SHIP: u16 = rgb565(0x1565C0);
 const BUTTON: u16 = rgb565(0x42A5F5);
 
-/// (lat, lon, speed over ground kn, course deg): placeholder ships until the AIS feed is ported.
-const TEST_SHIPS: [(f32, f32, f32, f32); 10] = [
-    (37.8100, -122.4000, 12.0, 90.0),
-    (37.8300, -122.4400, 8.0, 200.0),
-    (37.7900, -122.3700, 0.0, 0.0),
-    (37.8200, -122.3300, 0.0, 0.0),
-    (37.7700, -122.3300, 15.0, 330.0),
-    (37.8500, -122.4700, 5.0, 45.0),
-    (37.9000, -122.4800, 0.2, 0.0),
-    (37.8000, -122.5200, 20.0, 110.0),
-    (37.8700, -122.3000, 3.0, 270.0),
-    (37.7500, -122.3800, 0.0, 0.0),
-];
-
 /// Map state: view, cached base map and the frame that goes to the display.
 struct App {
     view: View,
@@ -183,6 +179,8 @@ struct App {
     frame: Vec<u16>,
     cross: Vec<i16>,
     count: Vec<u8>,
+    /// (lat, lon, speed over ground kn, course deg) of the ships to draw, refreshed from the ship table
+    ships: Vec<(f32, f32, f32, f32)>,
 }
 
 impl App {
@@ -196,6 +194,15 @@ impl App {
             frame: vec![0; (W * H) as usize],
             cross: vec![0; H as usize * raster::MAX_CROSS],
             count: vec![0; H as usize],
+            ships: Vec::new(),
+        }
+    }
+
+    async fn refresh_ships(&mut self) {
+        let guard = feed::SHIPS.lock().await;
+        if let Some(table) = guard.as_ref() {
+            self.ships.clear();
+            self.ships.extend(table.iter_fresh(feed::now_us()).map(|s| (s.lat, s.lon, s.sog, s.cog)));
         }
     }
 
@@ -258,7 +265,7 @@ impl App {
                 }
             }
         }
-        for (lat, lon, sog, cog) in TEST_SHIPS {
+        for &(lat, lon, sog, cog) in &self.ships {
             let (x, y) = (self.view.x(lon) as i32 + dx, self.view.y(lat) as i32 + dy);
             if sog < 0.5 {
                 draw::square(&mut self.frame, W, H, x, y, SHIP);
@@ -299,9 +306,4 @@ impl embedded_hal::digital::OutputPin for NoCs {
     fn set_high(&mut self) -> Result<(), Self::Error> {
         Ok(())
     }
-}
-
-#[embassy_executor::task]
-async fn probe_task(stack: embassy_net::Stack<'static>, rng: esp_hal::rng::Rng) {
-    probe::run(stack, probe::HwRng(rng)).await
 }
