@@ -45,6 +45,11 @@ extern crate alloc;
 
 esp_bootloader_esp_idf::esp_app_desc!();
 
+#[path = "../net.rs"]
+mod net;
+#[path = "../probe.rs"]
+mod probe;
+
 const TCA_ADDR: u8 = 0x20;
 const TCA_LCD_RST_BIT: u8 = 1; // expander pin 1 (LCD Wizard claims 0; Waveshare demo uses 1)
 const TOUCH_ADDR: u8 = 0x38;
@@ -75,10 +80,11 @@ fn read_touch(i2c: &mut impl embedded_hal::i2c::I2c) -> Option<(u16, u16)> {
 }
 
 #[esp_rtos::main]
-async fn main(_spawner: Spawner) -> ! {
+async fn main(spawner: Spawner) -> ! {
     esp_println::logger::init_logger_from_env();
     let p = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::max()));
     esp_alloc::heap_allocator!(#[esp_hal::ram(reclaimed)] size: 73744);
+    esp_alloc::heap_allocator!(size: 128 * 1024); // more internal RAM: Wi-Fi buffers and TLS records must not starve
     esp_alloc::psram_allocator!(p.PSRAM, esp_hal::psram); // 8 MB: frame buffers and the raster scratch live here
     let timg0 = TimerGroup::new(p.TIMG0);
     esp_rtos::start(timg0.timer0, p.FROM_CPU_INTR0);
@@ -104,6 +110,11 @@ async fn main(_spawner: Spawner) -> ! {
         .unwrap();
     let _bl = Output::new(p.GPIO6, Level::High, OutputConfig::default()); // backlight on/off only
     info!("display up");
+
+    let controller = esp_radio::wifi::WifiController::new(p.WIFI, Default::default()).expect("wifi");
+    let rng = esp_hal::rng::Rng::new();
+    let stack = net::start(spawner, controller, (u64::from(rng.random()) << 32) | u64::from(rng.random()));
+    spawner.spawn(probe_task(stack, rng).unwrap());
 
     let mut app = App::new();
     app.render_map();
@@ -288,4 +299,9 @@ impl embedded_hal::digital::OutputPin for NoCs {
     fn set_high(&mut self) -> Result<(), Self::Error> {
         Ok(())
     }
+}
+
+#[embassy_executor::task]
+async fn probe_task(stack: embassy_net::Stack<'static>, rng: esp_hal::rng::Rng) {
+    probe::run(stack, probe::HwRng(rng)).await
 }

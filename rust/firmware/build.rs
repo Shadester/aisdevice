@@ -1,4 +1,19 @@
+/// Wi-Fi name and password come from the C project's gitignored `main/secrets.h`, so the credentials live in one place.
+fn secrets() {
+    let path = "../../main/secrets.h";
+    println!("cargo:rerun-if-changed={path}");
+    let text = std::fs::read_to_string(path).expect("main/secrets.h missing: copy main/secrets.example.h and fill it in");
+    for key in ["WIFI_SSID", "WIFI_PASS"] {
+        let value = text
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("#define")?.trim().strip_prefix(key)?.trim().strip_prefix('"')?.strip_suffix('"'))
+            .unwrap_or_else(|| panic!("{key} not defined in main/secrets.h"));
+        println!("cargo:rustc-env={key}={value}");
+    }
+}
+
 fn main() {
+    secrets();
     linker_be_nice();
     check_xtensa_linker_available();
     // make sure linkall.x is the last linker script (otherwise might cause problems with flip-link)

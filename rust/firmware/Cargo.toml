@@ -23,6 +23,7 @@ esp-bootloader-esp-idf = { version = "0.6.0", features = ["esp32s3", "log-04"] }
 log                    = "0.4.27"
 
 embassy-net = { version = "0.9.1", features = [
+  "dns",
   "dhcpv4",
   "log",
   "medium-ethernet",
@@ -69,6 +70,8 @@ embedded-graphics = "0.8"
 mipidsi = "0.9"
 embedded-hal-bus = "0.3"
 embedded-hal = "1"
+embedded-tls = { version = "0.18", default-features = false, features = ["log"] }
+rand_core = "0.6"
 
 
 # For fine tuning these settings, please refer to https://doc.rust-lang.org/cargo/reference/profiles.html
@@ -81,7 +84,7 @@ opt-level = "s"
 codegen-units = 1     # LLVM can perform better optimizations using a single thread
 debug         = 2     # prefer slower builds but better debugging experience
 lto           = 'fat'
-opt-level     = 's'
+opt-level     = 3  # the Wi-Fi blobs need 2 or 3
 
 [patch.crates-io]
 xtensa-lx-rt = { path = "../vendor/xtensa-lx-rt" }
