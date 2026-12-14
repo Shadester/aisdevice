@@ -219,7 +219,7 @@ async fn ui_task(mut display: Display, bus: &'static Bus, saved_filter: Option<u
             Some(t) => {
                 let (x, y) = touch_to_ui(app.rot, t.x, t.y);
                 if pressed {
-                    app.moved(x, y);
+                    app.moved(x, y, Instant::now().as_millis());
                 } else {
                     app.down(x, y);
                     pressed = true;

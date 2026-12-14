@@ -112,6 +112,7 @@ pub struct App {
     /// two-finger zoom: (finger distance at the start, zoom at the start)
     pinch: Option<(i32, f32)>,
     last_pinch_ms: u64,
+    last_pan_ms: u64,
     scroll: i32,
     list: Vec<usize>, // indices into `ships`, sorted for the list page
     pub dirty: bool,
@@ -167,6 +168,7 @@ impl App {
             drag: None,
             pinch: None,
             last_pinch_ms: 0,
+            last_pan_ms: 0,
             scroll: 0,
             list: Vec::new(),
             dirty: true,
@@ -241,19 +243,29 @@ impl App {
         self.drag = Some(Drag { x0: x, y0: y, dx: 0, dy: 0, active: false });
     }
 
-    pub fn moved(&mut self, x: i32, y: i32) {
+    pub fn moved(&mut self, x: i32, y: i32, now_ms: u64) {
         if self.pinch.is_some() {
             return; // one finger left after a pinch: ignore until release
         }
-        let page = self.page;
-        let Some(d) = self.drag.as_mut() else { return };
+        let Some(mut d) = self.drag else { return };
         d.dx = x - d.x0;
         d.dy = y - d.y0;
         if d.dx.abs() + d.dy.abs() >= DRAG_PX {
             d.active = true;
         }
         if d.active {
-            if page != Page::Map {
+            if self.page == Page::Map {
+                if now_ms.saturating_sub(self.last_pan_ms) >= 100 {
+                    // pan for real every 100 ms, so the coastline is redrawn while the finger moves (between renders the
+                    // cached map slides with the finger); the drag then starts again from here
+                    self.last_pan_ms = now_ms;
+                    self.view.lat += d.dy as f32 / self.view.scale;
+                    self.view.lon -= d.dx as f32 / (self.view.scale * COS_LAT);
+                    self.view.clamp();
+                    self.render_map();
+                    (d.x0, d.y0, d.dx, d.dy) = (x, y, 0, 0);
+                }
+            } else {
                 // lists scroll with the finger: take the movement since the last event out of the drag
                 let dy = d.dy;
                 d.y0 += dy;
@@ -262,6 +274,7 @@ impl App {
             }
             self.dirty = true;
         }
+        self.drag = Some(d);
     }
 
     fn content_h(&self) -> i32 {
