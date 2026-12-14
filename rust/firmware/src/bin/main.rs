@@ -53,6 +53,8 @@ mod mem;
 mod web;
 #[path = "../ui.rs"]
 mod ui;
+#[path = "../text.rs"]
+mod text;
 
 const TCA_ADDR: u8 = 0x20;
 const TCA_LCD_RST_BIT: u8 = 1; // expander pin 1 (LCD Wizard claims 0; Waveshare demo uses 1)
@@ -151,7 +153,7 @@ async fn main(spawner: Spawner) -> ! {
     *web::FRAME.lock().await = vec![0u16; (ui::MAX_DIM * ui::MAX_DIM) as usize];
     spawner.spawn(web::http_task(stack).unwrap());
     spawner.spawn(web::http_task(stack).unwrap());
-    spawner.spawn(web::mark_valid_task().unwrap());
+    spawner.spawn(web::mark_valid_task(stack).unwrap());
     *feed::SHIPS.lock().await = Some(aiscore::ships::ShipTable::new());
     spawner.spawn(feed::stream_task(stack).unwrap());
     spawner.spawn(feed::snapshot_task(stack).unwrap());
@@ -173,13 +175,14 @@ async fn main(spawner: Spawner) -> ! {
 async fn ui_task(mut display: Display, bus: &'static Bus, saved_filter: Option<u16>) {
     web::UI_RUNNING.store(true, core::sync::atomic::Ordering::Release);
     let mut app = ui::App::new(W, H);
+    let mut fonts = text::Fonts::new();
     if let Some(mask) = saved_filter {
         app.filter = aiscore::filter::Filter(mask);
         info!("filter restored: {mask:#x}");
     }
     let mut save_at: Option<Instant> = None;
     refresh_ships(&mut app).await;
-    present(&mut app, &mut display).await;
+    present(&mut app, &mut fonts, &mut display).await;
 
     let mut touch_dev = CriticalSectionDevice::new(bus);
     let mut pressed = false;
@@ -258,7 +261,7 @@ async fn ui_task(mut display: Display, bus: &'static Bus, saved_filter: Option<u
         }
         // while a finger is down, redraw at most every 60 ms (a full frame takes ~120 ms to send)
         if app.dirty && (!pressed || last_present.elapsed() >= Duration::from_millis(60)) {
-            present(&mut app, &mut display).await;
+            present(&mut app, &mut fonts, &mut display).await;
             last_present = Instant::now();
         }
         web::ui_park_point();
@@ -348,11 +351,11 @@ where
 }
 
 /// Draw the UI into the shared frame buffer and send it to the display.
-async fn present(app: &mut ui::App, display: &mut impl Blit) {
+async fn present(app: &mut ui::App, fonts: &mut text::Fonts, display: &mut impl Blit) {
     let t = Instant::now();
     let mut frame = web::FRAME.lock().await; // shared with /screenshot
     let n = (app.w * app.h) as usize;
-    app.draw(&mut frame[..n]);
+    app.draw(&mut frame[..n], fonts);
     display.blit(app.w as u16, app.h as u16, frame[..n].iter().map(|&p| Rgb565::from(RawU16::new(p))));
     *web::VIEW_JSON.lock().await = app.view_json();
     web::FILTER_MASK.store(app.filter.0, core::sync::atomic::Ordering::Relaxed);

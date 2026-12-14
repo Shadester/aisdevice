@@ -31,13 +31,13 @@ pub struct Ship {
     pub eta: String<12>,
 }
 
-/// Copy `s` into `dst`, cut at capacity, trailing spaces and '@' (AIS padding) removed. Empty input leaves `dst` alone.
+/// Copy `s` into `dst`, cut at capacity, leading spaces and trailing spaces and '@' (AIS padding) removed. Empty input leaves `dst` alone.
 pub fn set_str<const N: usize>(dst: &mut String<N>, s: &str) {
     if s.is_empty() {
         return;
     }
     dst.clear();
-    for c in s.chars() {
+    for c in s.trim_start_matches(' ').chars() {
         if dst.push(c).is_err() {
             break;
         }

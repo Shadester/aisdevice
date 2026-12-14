@@ -103,3 +103,6 @@ opt-level     = 3  # the Wi-Fi blobs need 2 or 3
 
 [patch.crates-io]
 xtensa-lx-rt = { path = "../vendor/xtensa-lx-rt" }
+
+[build-dependencies]
+fontdue = "0.9"

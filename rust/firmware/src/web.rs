@@ -356,9 +356,11 @@ async fn ota(sock: &mut TcpSocket<'_>, req: &Request, buf: &mut [u8]) -> Result<
     esp_hal::system::software_reset()
 }
 
-/// Rollback guard: a freshly flashed OTA image must run 15 s before it is kept. Call once at start-up.
+/// Rollback guard: a freshly flashed OTA image is kept only once it has a network address and has run 15 s more, so an image
+/// that boots but cannot reach the network (and so could never be replaced over Wi-Fi) rolls back on the next reset.
 #[embassy_executor::task]
-pub async fn mark_valid_task() {
+pub async fn mark_valid_task(stack: Stack<'static>) {
+    stack.wait_config_up().await;
     Timer::after(Duration::from_secs(15)).await;
     let mut guard = FLASH.lock().await;
     if let Some(flash) = guard.as_mut() {

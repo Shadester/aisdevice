@@ -2,6 +2,7 @@
 #![cfg_attr(not(test), no_std)]
 extern crate alloc;
 
+pub mod aa;
 pub mod coast;
 pub mod draw;
 pub mod feed;

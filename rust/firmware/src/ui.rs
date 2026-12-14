@@ -4,6 +4,7 @@ use alloc::{vec, vec::Vec};
 use core::fmt::Write;
 
 use aiscore::{
+    aa,
     draw::{self, rgb565},
     filter::Filter,
     raster::{self, Colors, Scratch},
@@ -12,18 +13,10 @@ use aiscore::{
     ships::Ship,
     view::{View, ZOOM_MAX},
 };
-use embedded_graphics::{
-    mono_font::{
-        ascii::{FONT_10X20, FONT_7X13, FONT_7X13_BOLD},
-        MonoTextStyle,
-    },
-    pixelcolor::{raw::RawU16, Rgb565},
-    prelude::*,
-    primitives::{Circle, PrimitiveStyle, Rectangle, RoundedRectangle},
-    text::{Baseline, Text},
-};
 use heapless::String;
 use qrcodegen_no_heap::{QrCode, QrCodeEcc, Version};
+
+use crate::text::{Fonts, Weight};
 
 pub const MAX_DIM: i32 = 480;
 const DRAG_PX: i32 = 10;
@@ -33,44 +26,86 @@ const COLORS: Colors = Colors { water: rgb565(0xDCEBF7), land: rgb565(0xE2EED6),
 const SHIP: u16 = rgb565(0x1565C0);
 const SELECTED: u16 = rgb565(0xE53935);
 
-fn rgb(hex: u32) -> Rgb565 {
-    Rgb565::from(RawU16::new(rgb565(hex)))
+const WHITE: u16 = 0xFFFF;
+const BLACK: u16 = 0x0000;
+const INK: u16 = rgb565(0x22303C);
+const BLUE: u16 = rgb565(0x2196F3);
+const PAGE_BG: u16 = rgb565(0xF4F7FA);
+
+/// The frame being drawn plus the fonts: everything is anti-aliased (`aiscore::aa`, `text`).
+struct Canvas<'a> {
+    px: &'a mut [u16],
+    w: i32,
+    h: i32,
+    fonts: &'a mut Fonts,
 }
 
-/// An RGB565 buffer as an embedded-graphics draw target.
-pub struct FrameBuf<'a> {
-    pub px: &'a mut [u16],
-    pub w: i32,
-    pub h: i32,
-}
-
-impl OriginDimensions for FrameBuf<'_> {
-    fn size(&self) -> Size {
-        Size::new(self.w as u32, self.h as u32)
+impl Canvas<'_> {
+    fn fill(&mut self, x: i32, y: i32, w: i32, h: i32, c: u16) {
+        aa::fill_rect(self.px, self.w, self.h, x, y, w, h, c);
     }
-}
-
-impl DrawTarget for FrameBuf<'_> {
-    type Color = Rgb565;
-    type Error = core::convert::Infallible;
-
-    fn draw_iter<I: IntoIterator<Item = Pixel<Rgb565>>>(&mut self, pixels: I) -> Result<(), Self::Error> {
-        for Pixel(p, c) in pixels {
-            if (p.x as u32) < self.w as u32 && (p.y as u32) < self.h as u32 {
-                self.px[(p.y * self.w + p.x) as usize] = RawU16::from(c).into_inner();
+    fn rrect(&mut self, x: i32, y: i32, w: i32, h: i32, r: f32, c: u16) {
+        aa::fill_round_rect(self.px, self.w, self.h, x as f32, y as f32, w as f32, h as f32, r, c);
+    }
+    fn circle(&mut self, cx: f32, cy: f32, r: f32, c: u16) {
+        aa::fill_circle(self.px, self.w, self.h, cx, cy, r, c);
+    }
+    fn line(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, c: u16) {
+        aa::line(self.px, self.w, self.h, x0, y0, x1, y1, width, c);
+    }
+    fn text(&mut self, x: i32, y: i32, wt: Weight, size: u8, c: u16, s: &str) -> i32 {
+        self.fonts.draw(self.px, self.w, self.h, x, y, wt, size, c, s)
+    }
+    fn text_w(&mut self, wt: Weight, size: u8, s: &str) -> i32 {
+        self.fonts.width(wt, size, s)
+    }
+    /// `s` cut with "..." so it fits in `max` px.
+    fn fit<const N: usize>(&mut self, wt: Weight, size: u8, s: &str, max: i32) -> String<N> {
+        let mut out: String<N> = String::new();
+        if self.text_w(wt, size, s) <= max {
+            let _ = out.push_str(s);
+            return out;
+        }
+        for c in s.chars() {
+            let mut probe = out.clone();
+            let _ = probe.push(c);
+            let _ = probe.push_str("...");
+            if self.text_w(wt, size, &probe) > max {
+                break;
+            }
+            let _ = out.push(c);
+        }
+        let _ = out.push_str("...");
+        out
+    }
+    /// Blue rounded button with a centred label; "+", "-" and "list" are drawn as shapes.
+    fn button(&mut self, x: i32, y: i32, w: i32, h: i32, label: &str) {
+        self.rrect(x, y, w, h, 8.0, BLUE);
+        let (cx, cy) = (x as f32 + w as f32 / 2.0, y as f32 + h as f32 / 2.0);
+        match label {
+            "+" | "-" => {
+                self.line(cx - 9.0, cy, cx + 9.0, cy, 3.5, WHITE);
+                if label == "+" {
+                    self.line(cx, cy - 9.0, cx, cy + 9.0, 3.5, WHITE);
+                }
+            }
+            "list" => {
+                for k in -1..=1 {
+                    let ly = cy + k as f32 * 7.0;
+                    self.circle(cx - 9.0, ly, 1.8, WHITE);
+                    self.line(cx - 4.0, ly, cx + 10.0, ly, 2.8, WHITE);
+                }
+            }
+            "back" => {
+                self.line(x as f32 + 22.0, cy - 7.0, x as f32 + 15.0, cy, 2.8, WHITE);
+                self.line(x as f32 + 15.0, cy, x as f32 + 22.0, cy + 7.0, 2.8, WHITE);
+                self.text(x + 32, y + (h - 16) / 2, Weight::SemiBold, 16, WHITE, "Map");
+            }
+            _ => {
+                let tw = self.text_w(Weight::SemiBold, 16, label);
+                self.text(x + (w - tw) / 2, y + (h - 16) / 2, Weight::SemiBold, 16, WHITE, label);
             }
         }
-        Ok(())
-    }
-
-    fn fill_solid(&mut self, area: &Rectangle, c: Rgb565) -> Result<(), Self::Error> {
-        let area = area.intersection(&Rectangle::new(Point::zero(), self.size()));
-        let v = RawU16::from(c).into_inner();
-        for y in area.top_left.y..area.top_left.y + area.size.height as i32 {
-            let o = (y * self.w + area.top_left.x) as usize;
-            self.px[o..o + area.size.width as usize].fill(v);
-        }
-        Ok(())
     }
 }
 
@@ -118,31 +153,6 @@ pub struct App {
     pub dirty: bool,
     /// the filter changed and should be saved
     pub filter_changed: bool,
-}
-
-fn text<D: DrawTarget<Color = Rgb565>>(d: &mut D, s: &str, x: i32, y: i32, font: &MonoTextStyle<Rgb565>) {
-    let _ = Text::with_baseline(s, Point::new(x, y), *font, Baseline::Top).draw(d);
-}
-
-fn fill<D: DrawTarget<Color = Rgb565>>(d: &mut D, x: i32, y: i32, w: i32, h: i32, c: Rgb565) {
-    let _ = Rectangle::new(Point::new(x, y), Size::new(w.max(0) as u32, h.max(0) as u32)).into_styled(PrimitiveStyle::with_fill(c)).draw(d);
-}
-
-fn button<D: DrawTarget<Color = Rgb565>>(d: &mut D, x: i32, y: i32, w: i32, h: i32, label: &str) {
-    let _ = RoundedRectangle::with_equal_corners(Rectangle::new(Point::new(x, y), Size::new(w as u32, h as u32)), Size::new(6, 6))
-        .into_styled(PrimitiveStyle::with_fill(rgb(0x2196F3)))
-        .draw(d);
-    if label == "+" || label == "-" {
-        // the built-in font's + and - are tiny: draw bars instead
-        let (cx, cy) = (x + w / 2, y + h / 2);
-        fill(d, cx - 10, cy - 2, 20, 4, Rgb565::WHITE);
-        if label == "+" {
-            fill(d, cx - 2, cy - 10, 4, 20, Rgb565::WHITE);
-        }
-        return;
-    }
-    let style = MonoTextStyle::new(&FONT_10X20, Rgb565::WHITE);
-    text(d, label, x + (w - label.len() as i32 * 10) / 2, y + (h - 20) / 2, &style);
 }
 
 fn inside(x: i32, y: i32, rx: i32, ry: i32, rw: i32, rh: i32) -> bool {
@@ -478,26 +488,26 @@ impl App {
 
     // ---- drawing ----
 
-    /// Draw the current page into `px` (`self.w * self.h` pixels). `shift` slides the cached map while the finger drags.
-    pub fn draw(&mut self, px: &mut [u16]) {
+    /// Draw the current page into `px` (`self.w * self.h` pixels).
+    pub fn draw(&mut self, px: &mut [u16], fonts: &mut Fonts) {
         self.dirty = false;
-        let mut fb = FrameBuf { px, w: self.w, h: self.h };
+        let mut cv = Canvas { px, w: self.w, h: self.h, fonts };
         match self.page {
-            Page::Map => self.draw_map(&mut fb),
-            Page::List => self.draw_list(&mut fb),
-            Page::Filter => self.draw_filter(&mut fb),
+            Page::Map => self.draw_map(&mut cv),
+            Page::List => self.draw_list(&mut cv),
+            Page::Filter => self.draw_filter(&mut cv),
         }
     }
 
-    fn draw_map(&self, fb: &mut FrameBuf) {
+    fn draw_map(&self, cv: &mut Canvas) {
         let (w, h) = (self.w, self.h);
         let (dx, dy) = self.drag.filter(|d| d.active).map_or((0, 0), |d| (d.dx, d.dy));
         if (dx, dy) == (0, 0) {
-            fb.px[..(w * h) as usize].copy_from_slice(&self.base[..(w * h) as usize]);
+            cv.px[..(w * h) as usize].copy_from_slice(&self.base[..(w * h) as usize]);
         } else {
             let wu = w as usize;
             for y in 0..h {
-                let row = &mut fb.px[y as usize * wu..(y as usize + 1) * wu];
+                let row = &mut cv.px[y as usize * wu..(y as usize + 1) * wu];
                 row.fill(COLORS.water);
                 let sy = y - dy;
                 if !(0..h).contains(&sy) {
@@ -510,15 +520,15 @@ impl App {
             }
         }
         for s in &self.ships {
-            let (x, y) = (self.view.x(s.lon) as i32 + dx, self.view.y(s.lat) as i32 + dy);
-            if x < -20 || x > w + 20 || y < -20 || y > h + 20 {
+            let (x, y) = (self.view.x(s.lon) + dx as f32, self.view.y(s.lat) + dy as f32);
+            if x < -20.0 || x > (w + 20) as f32 || y < -20.0 || y > (h + 20) as f32 {
                 continue;
             }
             let c = if s.mmsi == self.selected { SELECTED } else { SHIP };
             if s.sog < 0.5 {
-                draw::square(fb.px, w, h, x, y, c);
+                draw::square(cv.px, w, h, x as i32, y as i32, c);
             } else {
-                draw::arrow(fb.px, w, h, x, y, s.cog, c);
+                aa::arrow(cv.px, w, h, x, y, s.cog, c);
             }
         }
         // status
@@ -529,37 +539,33 @@ impl App {
         } else {
             let _ = write!(st, "{} ships  {:.1}x", self.total, zoom);
         }
-        fill(fb, 2, 2, st.len() as i32 * 10 + 4, 24, rgb(0xFFFFFF));
-        text(fb, &st, 4, 4, &MonoTextStyle::new(&FONT_10X20, Rgb565::BLACK));
+        let tw = cv.text_w(Weight::SemiBold, 15, &st);
+        cv.rrect(4, 4, tw + 16, 26, 6.0, WHITE);
+        cv.text(12, 9, Weight::SemiBold, 15, INK, &st);
         // buttons: zoom in, zoom out, list
         let bx = self.w - 52;
-        button(fb, bx, 8, 44, 44, "+");
-        button(fb, bx, 58, 44, 44, "-");
-        button(fb, bx, 108, 44, 44, "");
-        for k in 0..3 {
-            fill(fb, bx + 10, 121 + k * 8, 24, 3, Rgb565::WHITE);
-        }
-        self.draw_gear(fb, self.w - 30, self.h - 30);
+        cv.button(bx, 8, 44, 44, "+");
+        cv.button(bx, 58, 44, 44, "-");
+        cv.button(bx, 108, 44, 44, "list");
+        self.draw_gear(cv, (self.w - 30) as f32, (self.h - 30) as f32);
         if let Some(s) = self.ships.iter().find(|s| s.mmsi == self.selected) {
-            self.draw_card(fb, s);
+            self.draw_card(cv, s);
         }
     }
 
-    fn draw_gear(&self, fb: &mut FrameBuf, cx: i32, cy: i32) {
-        let black = Rgb565::BLACK;
-        let _ = Circle::with_center(Point::new(cx, cy), 17).into_styled(PrimitiveStyle::with_fill(black)).draw(fb);
+    fn draw_gear(&self, cv: &mut Canvas, cx: f32, cy: f32) {
         for k in 0..8 {
             let a = k as f32 * core::f32::consts::FRAC_PI_4;
-            let (x, y) = (cx + (libm::cosf(a) * 10.0) as i32, cy + (libm::sinf(a) * 10.0) as i32);
-            fill(fb, x - 2, y - 2, 5, 5, black);
+            let (c, s) = (libm::cosf(a), libm::sinf(a));
+            cv.line(cx + c * 7.0, cy + s * 7.0, cx + c * 11.0, cy + s * 11.0, 4.5, BLACK);
         }
-        let _ = Circle::with_center(Point::new(cx, cy), 7).into_styled(PrimitiveStyle::with_fill(rgb(0xDCEBF7))).draw(fb);
+        cv.circle(cx, cy, 8.5, BLACK);
+        cv.circle(cx, cy, 3.5, COLORS.water);
     }
 
-    fn draw_card(&self, fb: &mut FrameBuf, s: &Ship) {
-        // lines of text (7x13 font, 140 px = 20 chars per line)
-        let mut lines: Vec<String<24>> = Vec::new();
-        let mut line = |f: &dyn Fn(&mut String<24>)| {
+    fn draw_card(&self, cv: &mut Canvas, s: &Ship) {
+        let mut lines: Vec<String<32>> = Vec::new();
+        let mut line = |f: &dyn Fn(&mut String<32>)| {
             let mut l = String::new();
             f(&mut l);
             lines.push(l);
@@ -597,23 +603,24 @@ impl App {
             });
         }
         line(&|l| {
-            let _ = write!(l, "{:.1} kn  {:.0} deg", s.sog, s.cog);
+            let _ = write!(l, "{:.1} kn  {:.0}\u{b0}", s.sog, s.cog);
         });
         if s.sog >= 0.5 && s.heading != 0 {
             line(&|l| {
-                let _ = write!(l, "hdg {}", s.heading);
+                let _ = write!(l, "Heading {}\u{b0}", s.heading);
             });
         }
-        let (qr_px, pad) = (140, 6);
-        let card_w = pad + 140 + 8 + qr_px + pad;
-        let card_h = (pad * 2 + 16 + lines.len() as i32 * 15).max(pad * 2 + qr_px);
+        let (qr_px, pad, text_w, lh) = (140, 8, 140, 17);
+        let card_w = pad + text_w + 8 + qr_px + pad;
+        let card_h = (pad * 2 + 22 + lines.len() as i32 * lh).max(pad * 2 + qr_px);
         let (x0, y0) = (4, self.h - card_h - 4);
-        fill(fb, x0, y0, card_w, card_h, rgb(0xFFFFFF));
+        cv.rrect(x0, y0, card_w, card_h, 10.0, WHITE);
         let name: &str = if s.name.is_empty() { "(no name yet)" } else { &s.name };
-        text(fb, name, x0 + pad, y0 + pad, &MonoTextStyle::new(&FONT_7X13_BOLD, Rgb565::BLACK));
-        let plain = MonoTextStyle::new(&FONT_7X13, rgb(0x22303C));
+        let name: String<40> = cv.fit(Weight::SemiBold, 16, name, text_w);
+        cv.text(x0 + pad, y0 + pad, Weight::SemiBold, 16, BLACK, &name);
         for (i, l) in lines.iter().enumerate() {
-            text(fb, l, x0 + pad, y0 + pad + 18 + i as i32 * 15, &plain);
+            let l: String<40> = cv.fit(Weight::Regular, 13, l, text_w);
+            cv.text(x0 + pad, y0 + pad + 24 + i as i32 * lh, Weight::Regular, 13, INK, &l);
         }
         // QR to the ship's VesselFinder details page (needs an IMO); ships without one fall back to the map on the MMSI
         let mut url: String<64> = String::new();
@@ -628,30 +635,31 @@ impl App {
             let n = qr.size();
             let scale = (qr_px - 8) / (n + 8).max(1); // 4 module quiet zone each side
             let side = (n + 8) * scale;
-            let (qx, qy) = (x0 + pad + 140 + 8 + (qr_px - side) / 2, y0 + pad + (card_h - pad * 2 - side) / 2);
-            fill(fb, qx, qy, side, side, Rgb565::WHITE);
+            let (qx, qy) = (x0 + pad + text_w + 8 + (qr_px - side) / 2, y0 + (card_h - side) / 2);
+            cv.fill(qx, qy, side, side, WHITE);
             for my in 0..n {
                 for mx in 0..n {
                     if qr.get_module(mx, my) {
-                        fill(fb, qx + (mx + 4) * scale, qy + (my + 4) * scale, scale, scale, Rgb565::BLACK);
+                        cv.fill(qx + (mx + 4) * scale, qy + (my + 4) * scale, scale, scale, BLACK);
                     }
                 }
             }
         }
     }
 
-    fn draw_header(&self, fb: &mut FrameBuf, right: &str) {
-        fill(fb, 0, 0, self.w, self.h, rgb(0xF4F7FA));
-        button(fb, 4, 4, 90, 40, "< Map");
-        let style = MonoTextStyle::new(&FONT_10X20, rgb(0x22303C));
-        text(fb, right, self.w - 8 - right.len() as i32 * 10, 14, &style);
+    fn draw_header(&self, cv: &mut Canvas, right: &str) {
+        cv.fill(0, 0, self.w, 52, PAGE_BG);
+        cv.button(4, 6, 92, 40, "back");
+        if !right.is_empty() {
+            let tw = cv.text_w(Weight::SemiBold, 16, right);
+            cv.text(self.w - 12 - tw, 17, Weight::SemiBold, 16, INK, right);
+        }
     }
 
-    fn draw_list(&self, fb: &mut FrameBuf) {
+    fn draw_list(&self, cv: &mut Canvas) {
         let mut head: String<16> = String::new();
         let _ = write!(head, "{} ships", self.list.len());
-        self.draw_header(fb, &head);
-        let ink = MonoTextStyle::new(&FONT_10X20, rgb(0x22303C));
+        cv.fill(0, 0, self.w, self.h, PAGE_BG);
         let first = (self.scroll / ROW_H) as usize;
         let last = ((self.scroll + self.h - 48) / ROW_H + 1) as usize;
         for i in first..=last.min(self.list.len().saturating_sub(1)) {
@@ -661,33 +669,33 @@ impl App {
             if y < 48 - ROW_H || y >= self.h {
                 continue;
             }
-            // rows are clipped at the header by drawing the header again afterwards
-            fill(fb, 0, y, self.w, ROW_H, rgb(if i % 2 == 1 { 0xEEF3F8 } else { 0xFFFFFF }));
+            // rows are clipped at the header by drawing the header afterwards
+            cv.fill(0, y, self.w, ROW_H, if i % 2 == 1 { rgb565(0xEEF3F8) } else { WHITE });
+            let mut sp: String<24> = String::new();
+            let _ = write!(sp, "{:.1} kn  {:.0}\u{b0}", s.sog, s.cog);
+            let sw = cv.text_w(Weight::Regular, 15, &sp);
+            cv.text(self.w - 12 - sw, y + 10, Weight::Regular, 15, INK, &sp);
             let mut name: String<24> = String::new();
             if s.name.is_empty() {
                 let _ = write!(name, "MMSI {}", s.mmsi);
             } else {
                 let _ = name.push_str(&s.name);
             }
-            text(fb, &name, 8, y + 8, &ink);
-            let mut sp: String<24> = String::new();
-            let _ = write!(sp, "{:.1} kn {:.0} deg", s.sog, s.cog);
-            text(fb, &sp, self.w - 8 - sp.len() as i32 * 10, y + 8, &ink);
+            let name: String<32> = cv.fit(Weight::SemiBold, 15, &name, self.w - 36 - sw);
+            cv.text(12, y + 10, Weight::SemiBold, 15, INK, &name);
         }
-        fill(fb, 0, 0, self.w, 48, rgb(0xF4F7FA));
-        button(fb, 4, 4, 90, 40, "< Map");
-        text(fb, &head, self.w - 8 - head.len() as i32 * 10, 14, &MonoTextStyle::new(&FONT_10X20, rgb(0x22303C)));
+        self.draw_header(cv, &head);
     }
 
-    fn draw_filter(&self, fb: &mut FrameBuf) {
-        self.draw_header(fb, "");
-        let ink = MonoTextStyle::new(&FONT_10X20, rgb(0x22303C));
+    fn draw_filter(&self, cv: &mut Canvas) {
+        cv.fill(0, 0, self.w, self.h, PAGE_BG);
         for row in 0..=CATS {
             let y = 48 + row as i32 * 42 - self.scroll;
             if y < 48 - 42 || y >= self.h {
                 continue;
             }
-            fill(fb, 0, y, self.w, 42, Rgb565::WHITE);
+            cv.fill(0, y, self.w, 42, WHITE);
+            cv.fill(12, y + 41, self.w - 12, 1, rgb565(0xE6EBF0));
             let mut label: String<40> = String::new();
             let on = if row < CATS {
                 let _ = write!(label, "{}  ({})", CAT_NAMES[row], self.cat_counts[row]);
@@ -696,18 +704,16 @@ impl App {
                 let _ = label.push_str("Moving ships only");
                 self.filter.moving_only()
             };
-            text(fb, &label, 12, y + 11, &ink);
+            cv.text(14, y + 12, Weight::Regular, 16, INK, &label);
             // switch
             let (sx, sy) = (self.w - 70, y + 8);
-            let _ = RoundedRectangle::with_equal_corners(Rectangle::new(Point::new(sx, sy), Size::new(52, 26)), Size::new(13, 13))
-                .into_styled(PrimitiveStyle::with_fill(if on { rgb(0x2196F3) } else { rgb(0xDDDDDD) }))
-                .draw(fb);
+            cv.rrect(sx, sy, 52, 26, 13.0, if on { BLUE } else { rgb565(0xD5DBE1) });
             let kx = if on { sx + 39 } else { sx + 13 };
-            let _ = Circle::with_center(Point::new(kx, sy + 13), 20).into_styled(PrimitiveStyle::with_fill(Rgb565::WHITE)).draw(fb);
+            cv.circle(kx as f32, (sy + 13) as f32, 10.5, WHITE);
         }
-        fill(fb, 0, 0, self.w, 48, rgb(0xF4F7FA));
-        button(fb, 4, 4, 90, 40, "< Map");
-        button(fb, self.w - 128, 4, 56, 40, "All");
-        button(fb, self.w - 68, 4, 64, 40, "None");
+        self.draw_header(cv, "");
+        cv.button(self.w - 128, 6, 56, 40, "All");
+        cv.button(self.w - 68, 6, 64, 40, "None");
     }
+
 }

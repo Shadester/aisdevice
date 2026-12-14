@@ -177,6 +177,10 @@ fn ship_table() {
     t.upsert(1, &pos(37.8, -122.4, 5.0, 90.0, Some("ALCATRAZ  @@")), 0, now).unwrap();
     assert_eq!(t.count(now), 1);
     assert_eq!(t.iter_fresh(now).next().unwrap().name.as_str(), "ALCATRAZ");
+    t.upsert(5, &pos(1.0, 1.0, 0.0, 0.0, Some(" PATARA")), 0, now).unwrap();
+    assert_eq!(t.iter_fresh(now).find(|s| s.mmsi == 5).unwrap().name.as_str(), "PATARA");
+    t = ShipTable::new();
+    t.upsert(1, &pos(37.8, -122.4, 5.0, 90.0, Some("ALCATRAZ")), 0, now).unwrap();
     // unavailable markers are ignored, the old values stay
     t.upsert(1, &pos(91.0, 181.0, 102.3, 360.0, None), 0, now).unwrap();
     let s = t.iter_fresh(now).next().unwrap();
@@ -256,4 +260,43 @@ fn feed_snapshot_full() {
     let mut t = ShipTable::new();
     let n = load_snapshot(&mut t, &json, 0, 1_000_000);
     assert_eq!(n, want.min(MAX_SHIPS));
+}
+
+#[test]
+fn antialiasing() {
+    use aiscore::aa::*;
+    assert_eq!(blend(0x0000, 0xFFFF, 255), 0xFFFF);
+    assert_eq!(blend(0x1234, 0xFFFF, 0), 0x1234);
+    let half = blend(0x0000, 0xFFFF, 128);
+    assert!((half >> 11) >= 15 && (half >> 11) <= 16, "half red");
+    // circle: centre fully covered, far outside untouched, edge partly blended
+    let mut px = vec![0u16; 40 * 40];
+    fill_circle(&mut px, 40, 40, 20.0, 20.0, 8.0, 0xFFFF);
+    assert_eq!(px[20 * 40 + 20], 0xFFFF);
+    assert_eq!(px[20 * 40 + 35], 0);
+    let edge: Vec<u16> = (0..40).map(|x| px[20 * 40 + x]).filter(|&p| p != 0 && p != 0xFFFF).collect();
+    assert!(!edge.is_empty(), "the edge is anti-aliased");
+    // area close to pi r^2 (coverage summed)
+    let cov: f32 = px.iter().map(|&p| (p >> 11) as f32 / 31.0).sum();
+    assert!((cov - core::f32::consts::PI * 64.0).abs() < 4.0, "area {cov}");
+    // rounded rect: inside full, corner pixel outside the radius untouched
+    let mut px = vec![0u16; 40 * 40];
+    fill_round_rect(&mut px, 40, 40, 5.0, 5.0, 30.0, 20.0, 8.0, 0xFFFF);
+    assert_eq!(px[15 * 40 + 20], 0xFFFF);
+    assert_eq!(px[5 * 40 + 5], 0, "rounded corner");
+    // triangle: same area whatever the winding
+    let mut a = vec![0u16; 40 * 40];
+    let mut b = vec![0u16; 40 * 40];
+    fill_triangle(&mut a, 40, 40, [(5.0, 5.0), (35.0, 5.0), (5.0, 35.0)], 0xFFFF);
+    fill_triangle(&mut b, 40, 40, [(5.0, 5.0), (5.0, 35.0), (35.0, 5.0)], 0xFFFF);
+    assert_eq!(a, b);
+    let cov: f32 = a.iter().map(|&p| (p >> 11) as f32 / 31.0).sum();
+    assert!((cov - 450.0).abs() < 8.0, "area {cov}");
+    // arrow north: tip above the centre; shapes partly off screen do not panic
+    let mut px = vec![0u16; 40 * 40];
+    arrow(&mut px, 40, 40, 20.0, 20.0, 0.0, 0xFFFF);
+    assert!(px[13 * 40 + 20] != 0 && px[30 * 40 + 20] == 0);
+    arrow(&mut px, 40, 40, -5.0, 39.0, 45.0, 0xFFFF);
+    line(&mut px, 40, 40, -10.0, -10.0, 50.0, 50.0, 3.0, 0xFFFF);
+    fill_circle(&mut px, 40, 40, 39.0, 0.0, 6.0, 0xFFFF);
 }
