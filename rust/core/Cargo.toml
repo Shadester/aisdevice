@@ -1,0 +1,10 @@
+[package]
+name = "aiscore"
+version = "0.1.0"
+edition = "2021"
+description = "Hardware-independent parts of the AIS ship tracker: map view, rasterizer, ship text, filter"
+license = "MIT"
+
+[dependencies]
+libm = "0.2"
+heapless = "0.8"
