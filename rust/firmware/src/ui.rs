@@ -93,6 +93,8 @@ struct Drag {
 pub struct App {
     pub w: i32,
     pub h: i32,
+    /// 0 = USB-C at the bottom, 1 = USB-C left, 2 = top, 3 = right (LVGL numbering of the C firmware)
+    pub rot: u8,
     view: View,
     base: Vec<u16>,
     cross: Vec<i16>,
@@ -139,6 +141,7 @@ impl App {
         let mut app = App {
             w,
             h,
+            rot: 0,
             view: View::new(w, h, PORTRAIT_LAT, PORTRAIT_LON),
             base: vec![0; (MAX_DIM * MAX_DIM) as usize],
             cross: vec![0; MAX_DIM as usize * raster::MAX_CROSS],
@@ -157,6 +160,13 @@ impl App {
         };
         app.resize(w, h);
         app
+    }
+
+    /// Rotate the UI: dimensions follow, the view goes back to the default for that orientation.
+    pub fn set_rotation(&mut self, rot: u8) {
+        self.rot = rot;
+        let (w, h) = if rot % 2 == 0 { (320, 480) } else { (480, 320) };
+        self.resize(w, h);
     }
 
     /// New screen size (rotation): back to the hand-picked default view for that orientation, pages closed.
@@ -349,7 +359,7 @@ impl App {
     pub fn view_json(&self) -> String<200> {
         let mut s = String::new();
         let (hy, hx) = (self.h as f32 / 2.0 / self.view.scale, self.w as f32 / 2.0 / (self.view.scale * COS_LAT));
-        let rot = if self.h > self.w { 0 } else { 1 };
+        let rot = self.rot;
         let _ = write!(
             s,
             "{{\"rot\":{},\"w\":{},\"h\":{},\"lat\":{:.4},\"lon\":{:.4},\"zf\":{:.3},\"bbox\":[{:.4},{:.4},{:.4},{:.4}]}}\n",

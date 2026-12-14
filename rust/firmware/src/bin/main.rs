@@ -30,7 +30,7 @@ use log::info;
 use mipidsi::{
     interface::SpiInterface,
     models::ST7796,
-    options::{ColorInversion, ColorOrder, Orientation},
+    options::{ColorInversion, ColorOrder, Orientation, Rotation},
     Builder,
 };
 use static_cell::StaticCell;
@@ -132,10 +132,38 @@ async fn main(spawner: Spawner) -> ! {
     let mut last = (0, 0);
     let mut last_present = Instant::now();
     let mut last_refresh = Instant::now();
+    let mut imu = CriticalSectionDevice::new(bus);
+    let has_imu = imu_init(&mut imu);
+    info!("imu: {}", if has_imu { "ok" } else { "not found, rotation disabled" });
+    let (mut fx, mut fy, mut cand, mut stable) = (0.0f32, 0.0f32, 0u8, 0u32);
+    let mut last_imu = Instant::now();
     loop {
+        if has_imu && last_imu.elapsed() >= Duration::from_millis(100) {
+            last_imu = Instant::now();
+            if let Some((x, y)) = imu_read(&mut imu) {
+                fx += 0.3 * (x - fx); // low-pass
+                fy += 0.3 * (y - fy);
+                let want = pick_rotation(fx, fy, app.rot);
+                if want == app.rot {
+                    stable = 0;
+                } else {
+                    stable = if want == cand { stable + 1 } else { 1 };
+                    cand = want;
+                    if stable >= 8 && !pressed {
+                        // ~0.8 s steady before rotating
+                        stable = 0;
+                        let _ = display.set_orientation(orientation(want));
+                        app.set_rotation(want);
+                        web::DIMS.store((app.w as u32) << 16 | app.h as u32, core::sync::atomic::Ordering::Relaxed);
+                        info!("rotation -> {want}");
+                        refresh_ships(&mut app).await;
+                    }
+                }
+            }
+        }
         match read_touch(&mut touch_dev) {
             Some((x, y)) => {
-                let (x, y) = (x as i32, y as i32);
+                let (x, y) = touch_to_ui(app.rot, x as i32, y as i32);
                 if pressed {
                     app.moved(x, y);
                 } else {
@@ -175,7 +203,60 @@ async fn main(spawner: Spawner) -> ! {
     }
 }
 
-const W: i32 = 320;
+const IMU_ADDR: u8 = 0x6B;
+
+/// QMI8658 accelerometer: +-2 g, 125 Hz. Returns false when the chip does not answer.
+fn imu_init(i2c: &mut impl embedded_hal::i2c::I2c) -> bool {
+    let mut id = [0u8];
+    if i2c.write_read(IMU_ADDR, &[0], &mut id).is_err() || id[0] != 0x05 {
+        return false;
+    }
+    [[0x02, 0x40], [0x03, 0x06], [0x08, 0x01]].iter().all(|w| i2c.write(IMU_ADDR, w).is_ok())
+}
+
+fn imu_read(i2c: &mut impl embedded_hal::i2c::I2c) -> Option<(f32, f32)> {
+    let mut b = [0u8; 4];
+    i2c.write_read(IMU_ADDR, &[0x35], &mut b).ok()?;
+    Some((i16::from_le_bytes([b[0], b[1]]) as f32 / 16384.0, i16::from_le_bytes([b[2], b[3]]) as f32 / 16384.0))
+}
+
+/// Which way up the board is held. Portrait with USB-C at the bottom reads x = -1 g. Confirmed upright in all four holds on
+/// the C firmware. Flat (both axes small): keep the current rotation.
+fn pick_rotation(x: f32, y: f32, cur: u8) -> u8 {
+    if x.abs() < 0.6 && y.abs() < 0.6 {
+        cur
+    } else if x.abs() >= y.abs() {
+        if x < 0.0 { 0 } else { 2 }
+    } else if y > 0.0 {
+        1
+    } else {
+        3
+    }
+}
+
+/// The panel is wired mirrored: at rotation 0 the ST7796 needs mirror-x. For the other holds the memory mapping that puts the
+/// upright UI on the glass is the same mirror with the rotation reversed (worked out from the MADCTL bits).
+fn orientation(rot: u8) -> Orientation {
+    let rotation = match rot {
+        0 => Rotation::Deg0,
+        1 => Rotation::Deg270,
+        2 => Rotation::Deg180,
+        _ => Rotation::Deg90,
+    };
+    Orientation { rotation, mirrored: true }
+}
+
+/// Touch comes in the native 320x480 frame; map it into the rotated UI frame.
+fn touch_to_ui(rot: u8, x: i32, y: i32) -> (i32, i32) {
+    match rot {
+        0 => (x, y),
+        1 => (H - 1 - y, x),
+        2 => (W - 1 - x, H - 1 - y),
+        _ => (y, W - 1 - x),
+    }
+}
+
+const W: i32 = 320; // native (portrait) size
 const H: i32 = 480;
 
 async fn refresh_ships(app: &mut ui::App) {
@@ -185,13 +266,31 @@ async fn refresh_ships(app: &mut ui::App) {
     }
 }
 
+/// What `present` needs from the display. mipidsi's own `size()` stays at the size it was built with after `set_orientation`,
+/// so drawing through embedded-graphics would clip landscape frames; `set_pixels` has no such clipping.
+trait Blit {
+    fn blit(&mut self, w: u16, h: u16, pixels: impl Iterator<Item = Rgb565>);
+}
+
+impl<DI, M, RST> Blit for mipidsi::Display<DI, M, RST>
+where
+    DI: mipidsi::interface::Interface,
+    M: mipidsi::models::Model<ColorFormat = Rgb565>,
+    Rgb565: mipidsi::interface::InterfacePixelFormat<DI::Word>,
+    RST: embedded_hal::digital::OutputPin,
+{
+    fn blit(&mut self, w: u16, h: u16, pixels: impl Iterator<Item = Rgb565>) {
+        let _ = self.set_pixels(0, 0, w - 1, h - 1, pixels);
+    }
+}
+
 /// Draw the UI into the shared frame buffer and send it to the display.
-async fn present<D: DrawTarget<Color = Rgb565>>(app: &mut ui::App, display: &mut D) {
+async fn present(app: &mut ui::App, display: &mut impl Blit) {
     let t = Instant::now();
     let mut frame = web::FRAME.lock().await; // shared with /screenshot
     let n = (app.w * app.h) as usize;
     app.draw(&mut frame[..n]);
-    let _ = display.fill_contiguous(&Rectangle::new(Point::zero(), Size::new(app.w as u32, app.h as u32)), frame[..n].iter().map(|&p| Rgb565::from(RawU16::new(p))));
+    display.blit(app.w as u16, app.h as u16, frame[..n].iter().map(|&p| Rgb565::from(RawU16::new(p))));
     *web::VIEW_JSON.lock().await = app.view_json();
     web::FILTER_MASK.store(app.filter.0, core::sync::atomic::Ordering::Relaxed);
     info!("presented in {} ms", t.elapsed().as_millis());

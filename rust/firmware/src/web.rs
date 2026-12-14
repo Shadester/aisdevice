@@ -29,8 +29,8 @@ pub static CMDS: Channel<CriticalSectionRawMutex, Cmd, 4> = Channel::new();
 pub static VIEW_JSON: Mutex<CriticalSectionRawMutex, heapless::String<200>> = Mutex::new(heapless::String::new());
 pub static FILTER_MASK: core::sync::atomic::AtomicU16 = core::sync::atomic::AtomicU16::new(0);
 
-pub const W: usize = 320;
-pub const H: usize = 480;
+/// Current screen size (changes with rotation): width in the high 16 bits, height in the low 16.
+pub static DIMS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(320 << 16 | 480);
 
 struct Request {
     method: heapless::String<8>,
@@ -189,7 +189,10 @@ fn put32(p: &mut [u8], v: u32) {
 }
 
 /// The composed frame as a top-down 24-bit BMP.
+#[allow(non_snake_case)]
 async fn screenshot(sock: &mut TcpSocket<'_>) -> Result<(), &'static str> {
+    let dims = DIMS.load(core::sync::atomic::Ordering::Relaxed);
+    let (W, H) = ((dims >> 16) as usize, (dims & 0xffff) as usize);
     let frame: Vec<u16> = FRAME.lock().await.iter().take(W * H).copied().collect(); // copy, so the UI is not blocked while the bytes go out over Wi-Fi
     if frame.len() != W * H {
         return respond(sock, "503 Service Unavailable", "text/plain", b"no frame yet\n").await;
