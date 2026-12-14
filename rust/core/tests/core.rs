@@ -144,3 +144,26 @@ fn raster_golden() {
     assert_eq!(render(480, 320, LANDSCAPE_LAT, LANDSCAPE_LON, 0.875, &mut b).1, 1100744343);
     assert_eq!(render(320, 480, 37.80, -122.40, 2.6, &mut b).1, 517314479);
 }
+
+#[test]
+fn ship_markers() {
+    use aiscore::draw::*;
+    assert_eq!(rgb565(0xFFFFFF), 0xFFFF);
+    assert_eq!(rgb565(0xFF0000), 0xF800);
+    let mut px = vec![0u16; 40 * 40];
+    square(&mut px, 40, 40, 20, 20, 1);
+    assert_eq!(px.iter().filter(|&&p| p == 1).count(), 49);
+    let mut px = vec![0u16; 40 * 40];
+    arrow(&mut px, 40, 40, 20, 20, 0.0, 1); // pointing north: the tip is above the centre
+    let rows: Vec<usize> = (0..40).filter(|&y| (0..40).any(|x| px[y * 40 + x] == 1)).collect();
+    assert!(rows.first().unwrap() < &20 && rows.last().unwrap() > &20);
+    let top: usize = (0..40).map(|x| (px[12 * 40 + x] == 1) as usize).sum();
+    let bottom: usize = (0..40).map(|x| (px[25 * 40 + x] == 1) as usize).sum();
+    assert!(top < bottom, "wide end at the stern");
+    let mut east = vec![0u16; 40 * 40];
+    arrow(&mut east, 40, 40, 20, 20, 90.0, 1); // pointing east: more pixels to the right of the centre than to the left
+    let right: usize = (21..40).map(|x| (0..40).filter(|&y| east[y * 40 + x] == 1).count()).sum();
+    let left: usize = (0..20).map(|x| (0..40).filter(|&y| east[y * 40 + x] == 1).count()).sum();
+    assert!(right > 0 && left > 0 && east[20 * 40 + 26] == 1, "tip east of centre");
+    arrow(&mut px, 40, 40, -50, -50, 30.0, 1); // fully off screen: no panic
+}

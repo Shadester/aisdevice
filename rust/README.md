@@ -20,4 +20,4 @@ Logs: `cat <port>` (do not use `espflash monitor`: reconnecting resets the chip)
 
 ## Status
 
-Done: `aiscore`, board bring-up (I2C, TCA9554 reset, ST7796, FT6336 touch). Next: map and ships on screen, Wi-Fi + TLS + websocket feed, HTTP server and OTA.
+Done: `aiscore`, board bring-up (I2C, TCA9554 reset, ST7796, FT6336 touch), map on screen (45 ms render, 118 ms to compose and send, live drag, +/- zoom) with placeholder ships. Next: Wi-Fi + TLS + websocket feed, then ship card, list, filter, rotation, HTTP server and OTA.

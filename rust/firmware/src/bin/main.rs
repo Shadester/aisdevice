@@ -3,14 +3,22 @@
 #![no_std]
 #![no_main]
 
+use alloc::{vec, vec::Vec};
 use core::cell::RefCell;
 
+use aiscore::{
+    draw::{self, rgb565},
+    raster::{self, Colors, Scratch},
+    region::*,
+    view::View,
+};
+
 use embassy_executor::Spawner;
-use embassy_time::{Duration, Timer};
+use embassy_time::{Duration, Instant, Timer};
 use embedded_graphics::{
-    pixelcolor::Rgb565,
+    pixelcolor::{raw::RawU16, Rgb565},
     prelude::*,
-    primitives::{Circle, PrimitiveStyle, Rectangle},
+    primitives::Rectangle,
 };
 use embedded_hal_bus::{i2c::CriticalSectionDevice, spi::{ExclusiveDevice}};
 use esp_backtrace as _;
@@ -43,7 +51,7 @@ const TOUCH_ADDR: u8 = 0x38;
 
 type Bus = critical_section::Mutex<RefCell<I2c<'static, Blocking>>>;
 static I2C_BUS: StaticCell<Bus> = StaticCell::new();
-static DI_BUF: StaticCell<[u8; 1024]> = StaticCell::new();
+static DI_BUF: StaticCell<[u8; 4096]> = StaticCell::new();
 
 /// TCA9554: reg 1 = output, reg 3 = direction (0 = output). The first I2C transaction can fail, so retry.
 fn lcd_reset(i2c: &mut impl embedded_hal::i2c::I2c) {
@@ -71,6 +79,7 @@ async fn main(_spawner: Spawner) -> ! {
     esp_println::logger::init_logger_from_env();
     let p = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::max()));
     esp_alloc::heap_allocator!(#[esp_hal::ram(reclaimed)] size: 73744);
+    esp_alloc::psram_allocator!(p.PSRAM, esp_hal::psram); // 8 MB: frame buffers and the raster scratch live here
     let timg0 = TimerGroup::new(p.TIMG0);
     esp_rtos::start(timg0.timer0, p.FROM_CPU_INTR0);
 
@@ -85,7 +94,7 @@ async fn main(_spawner: Spawner) -> ! {
         .with_miso(p.GPIO2);
     let dc = Output::new(p.GPIO3, Level::Low, OutputConfig::default());
     let spi_dev = ExclusiveDevice::new_no_delay(spi, NoCs).unwrap();
-    let di = SpiInterface::new(spi_dev, dc, DI_BUF.init([0; 1024]));
+    let di = SpiInterface::new(spi_dev, dc, DI_BUF.init([0; 4096]));
     let mut display = Builder::new(ST7796, di)
         .display_size(320, 480)
         .color_order(ColorOrder::Bgr)
@@ -96,23 +105,174 @@ async fn main(_spawner: Spawner) -> ! {
     let _bl = Output::new(p.GPIO6, Level::High, OutputConfig::default()); // backlight on/off only
     info!("display up");
 
-    display.clear(Rgb565::new(0x1b, 0x2b, 0x1b)).unwrap(); // pale blue-green
-    for (i, c) in [Rgb565::RED, Rgb565::GREEN, Rgb565::BLUE].into_iter().enumerate() {
-        Rectangle::new(Point::new(10 + i as i32 * 60, 10), Size::new(50, 50)).into_styled(PrimitiveStyle::with_fill(c)).draw(&mut display).unwrap();
-    }
+    let mut app = App::new();
+    app.render_map();
+    app.present(&mut display);
 
     let mut touch_dev = CriticalSectionDevice::new(bus);
-    let mut n = 0u32;
+    let mut down: Option<(i32, i32)> = None; // where the finger went down
+    let mut last = (0, 0);
+    let mut dragging = false;
+    let mut last_present = Instant::now();
     loop {
-        if let Some((x, y)) = read_touch(&mut touch_dev) {
-            info!("touch {x},{y}");
-            Circle::with_center(Point::new(x as i32, y as i32), 12).into_styled(PrimitiveStyle::with_fill(Rgb565::BLACK)).draw(&mut display).unwrap();
+        match read_touch(&mut touch_dev) {
+            Some((x, y)) => {
+                let (x, y) = (x as i32, y as i32);
+                let (x0, y0) = *down.get_or_insert((x, y));
+                last = (x, y);
+                let (dx, dy) = (x - x0, y - y0);
+                if (dx.abs() + dy.abs() >= DRAG_PX || dragging) && last_present.elapsed() >= Duration::from_millis(60) {
+                    dragging = true;
+                    app.present_shifted(&mut display, dx, dy);
+                    last_present = Instant::now();
+                }
+            }
+            None => {
+                if let Some((x0, y0)) = down.take() {
+                    dragging = false;
+                    let (dx, dy) = (last.0 - x0, last.1 - y0);
+                    if dx.abs() + dy.abs() < DRAG_PX {
+                        app.tap(last.0, last.1);
+                    } else {
+                        app.pan(dx, dy);
+                    }
+                    app.present(&mut display);
+                }
+            }
         }
-        Timer::after(Duration::from_millis(20)).await;
-        n += 1;
-        if n % 50 == 0 {
-            info!("alive {n}");
+        Timer::after(Duration::from_millis(5)).await;
+    }
+}
+
+const W: i32 = 320;
+const H: i32 = 480;
+const DRAG_PX: i32 = 10;
+const COLORS: Colors = Colors { water: rgb565(0xDCEBF7), land: rgb565(0xE2EED6), shore: rgb565(0x7E9C8A) };
+const SHIP: u16 = rgb565(0x1565C0);
+const BUTTON: u16 = rgb565(0x42A5F5);
+
+/// (lat, lon, speed over ground kn, course deg): placeholder ships until the AIS feed is ported.
+const TEST_SHIPS: [(f32, f32, f32, f32); 10] = [
+    (37.8100, -122.4000, 12.0, 90.0),
+    (37.8300, -122.4400, 8.0, 200.0),
+    (37.7900, -122.3700, 0.0, 0.0),
+    (37.8200, -122.3300, 0.0, 0.0),
+    (37.7700, -122.3300, 15.0, 330.0),
+    (37.8500, -122.4700, 5.0, 45.0),
+    (37.9000, -122.4800, 0.2, 0.0),
+    (37.8000, -122.5200, 20.0, 110.0),
+    (37.8700, -122.3000, 3.0, 270.0),
+    (37.7500, -122.3800, 0.0, 0.0),
+];
+
+/// Map state: view, cached base map and the frame that goes to the display.
+struct App {
+    view: View,
+    base: Vec<u16>,
+    frame: Vec<u16>,
+    cross: Vec<i16>,
+    count: Vec<u8>,
+}
+
+impl App {
+    fn new() -> Self {
+        let mut view = View::new(W, H, PORTRAIT_LAT, PORTRAIT_LON);
+        view.set_scale(PORTRAIT_SCALE);
+        view.clamp();
+        App {
+            view,
+            base: vec![0; (W * H) as usize],
+            frame: vec![0; (W * H) as usize],
+            cross: vec![0; H as usize * raster::MAX_CROSS],
+            count: vec![0; H as usize],
         }
+    }
+
+    fn render_map(&mut self) {
+        let t = Instant::now();
+        raster::coast(&mut self.base, &self.view, &mut Scratch { cross: &mut self.cross, count: &mut self.count }, COLORS);
+        info!("map rendered in {} ms", t.elapsed().as_millis());
+    }
+
+    fn pan(&mut self, dx: i32, dy: i32) {
+        self.view.lat += dy as f32 / self.view.scale;
+        self.view.lon -= dx as f32 / (self.view.scale * COS_LAT);
+        self.view.clamp();
+        self.render_map();
+    }
+
+    fn zoom(&mut self, by: f32) {
+        let zf = (self.view.zf + 0.5) as i32 as f32 + by; // zf is never negative
+        if (0.0..=aiscore::view::ZOOM_MAX).contains(&zf) {
+            self.view.set_zoom(zf);
+            self.view.clamp();
+            self.render_map();
+        }
+    }
+
+    fn tap(&mut self, x: i32, y: i32) {
+        if x >= W - 52 && x < W - 8 {
+            match y {
+                8..=51 => self.zoom(1.0),
+                58..=101 => self.zoom(-1.0),
+                _ => {}
+            }
+        }
+    }
+
+    /// Compose the base map, ships and buttons into `frame` and push it to the display.
+    fn present<D: DrawTarget<Color = Rgb565>>(&mut self, display: &mut D) {
+        self.present_shifted(display, 0, 0);
+    }
+
+    /// Like `present`, with the cached map slid by (dx, dy) px: live feedback while the finger drags.
+    fn present_shifted<D: DrawTarget<Color = Rgb565>>(&mut self, display: &mut D, dx: i32, dy: i32) {
+        let t = Instant::now();
+        if (dx, dy) == (0, 0) {
+            self.frame.copy_from_slice(&self.base);
+        } else {
+            let w = W as usize;
+            for y in 0..H {
+                let row = &mut self.frame[y as usize * w..(y as usize + 1) * w];
+                let sy = y - dy;
+                if !(0..H).contains(&sy) {
+                    row.fill(COLORS.water);
+                    continue;
+                }
+                let src = &self.base[sy as usize * w..(sy as usize + 1) * w];
+                row.fill(COLORS.water);
+                let (x0, x1) = (dx.max(0), (W + dx).min(W));
+                if x0 < x1 {
+                    row[x0 as usize..x1 as usize].copy_from_slice(&src[(x0 - dx) as usize..(x1 - dx) as usize]);
+                }
+            }
+        }
+        for (lat, lon, sog, cog) in TEST_SHIPS {
+            let (x, y) = (self.view.x(lon) as i32 + dx, self.view.y(lat) as i32 + dy);
+            if sog < 0.5 {
+                draw::square(&mut self.frame, W, H, x, y, SHIP);
+            } else {
+                draw::arrow(&mut self.frame, W, H, x, y, cog, SHIP);
+            }
+        }
+        for (y0, plus) in [(8, true), (58, false)] {
+            for y in y0..y0 + 44 {
+                for x in W - 52..W - 8 {
+                    self.frame[(y * W + x) as usize] = BUTTON;
+                }
+            }
+            let (cx, cy) = (W - 30, y0 + 22);
+            for k in -10..=10 {
+                self.frame[((cy + k / 5 * 0) * W + cx + k) as usize] = 0xFFFF;
+                self.frame[((cy + 1) * W + cx + k) as usize] = 0xFFFF;
+                if plus {
+                    self.frame[((cy + k) * W + cx) as usize] = 0xFFFF;
+                    self.frame[((cy + k) * W + cx + 1) as usize] = 0xFFFF;
+                }
+            }
+        }
+        let _ = display.fill_contiguous(&Rectangle::new(Point::zero(), Size::new(W as u32, H as u32)), self.frame.iter().map(|&p| Rgb565::from(RawU16::new(p))));
+        info!("presented in {} ms", t.elapsed().as_millis());
     }
 }
 

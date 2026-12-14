@@ -2,6 +2,7 @@
 #![cfg_attr(not(test), no_std)]
 
 pub mod coast;
+pub mod draw;
 pub mod filter;
 pub mod raster;
 pub mod region;
