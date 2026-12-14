@@ -24,8 +24,8 @@ Done: `aiscore` (view, rasterizer, ship text, filter, ship table, feed parsing),
 
 Known gaps against the C firmware:
 
-- **TLS certificates are not verified** (`UnsecureProvider` in `embedded-tls`). The feed is public data, but a man in the middle could feed fake ships. TODO: verify against the ISRG roots.
-- Two TLS handshakes at once did not finish on the RAM budget, so the first snapshot runs before the websocket connects, and the 10-minute snapshot refresh may overlap with the open websocket (not yet observed to fail).
+- **TLS:** the server certificate chain and name are verified against ISRG Root X2 (`firmware/certs/isrg-root-x2.der`), using unreleased `embedded-tls` main pinned to a git rev (see CLAUDE.md: switch to crates.io once released). Handshake incl. verification ~1.7-2.1 s on the device; it runs on the executor, so the UI pauses briefly. Certificate dates are not checked yet (no clock; NTP would add one).
+- TLS, TCP and HTTP buffers live in PSRAM (`mem.rs`): in internal RAM, two TLS sessions starved the Wi-Fi driver and nothing connected (0 ships). With the websocket open about 61 KB of internal RAM stays free.
 - UI done and checked on the device: map, status line, ship card with QR code, ship list, filter page (saved across reboots in the unused `phy_init` partition), pinch zoom, auto-rotation (all four holds, touch included), debug endpoints (`/view`, `/select`, `/page`, `/filter`).
 - Wi-Fi: an OTA reboot first leaves the access point cleanly (`net::LEAVE`); without it the AP often refused the next join for minutes.
 - The "+" and "-" glyphs are small (built-in 10x20 font).

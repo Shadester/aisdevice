@@ -35,6 +35,13 @@ AIS ship tracker for the Waveshare ESP32-S3-Touch-LCD-3.5-C. ESP-IDF 5.5 + LVGL 
 - Debug: `GET /view?lat=&lon=&zf=` also sets the view. `GET /view` returns the current map view (rotation, centre, zoom, bbox) as JSON, used to read back a hand-adjusted view and hardcode it as the default for an orientation. `GET /select?mmsi=N` (same token) shows that ship's card so a screenshot can verify layout without touching the screen. The list is one custom-drawn object (visible rows only); 250 button widgets froze the UI for seconds. Pinch zoom uses the FT6336's second touch point (`touch_pinch_dist()`), zoom is continuous in octaves.
 - USB flash is still the recovery path if an OTA image breaks networking but not boot.
 
+## Rust port (branch `rust-port`, `rust/`)
+
+- Bare-metal Rust (esp-hal 1.2 + Embassy, no ESP-IDF). Details and flashing in `rust/README.md`; health over Wi-Fi with `GET /status`.
+- **TLS certificate verification uses unreleased `embedded-tls` `main`** (pinned git rev `cf5f25f13a31ffcd40904def44b942c1b6c9425b`, 2026-12-11), feature `webpki`, crypto from `embassy-crypto-rustcrypto` (embassy git rev `443643e3291cad2b46d536b708bc2fc8fe2b17ab`), trust anchor ISRG Root X2 (`rust/firmware/certs/isrg-root-x2.der`, sha256 `69:72:9B:8E:...:14:70`, matches the macOS root store and letsencrypt.org). **Switch to the crates.io release once an `embedded-tls` version after 0.19 ships with PR #219** (merged 2026-10-15: rustls-webpki 0.103 without `ring`, intermediates passed to webpki, server name required). Released 0.18/0.19 do not work: their `webpki` needs `ring` (does not build for Xtensa) and drops intermediates; their `rustpki` checks the hostname by CN only and not that intermediates are CAs.
+- Open Waters' chain: leaf (P-256) <- YE1 <- Root YE <- ISRG Root X2 (the server also sends X2 cross-signed by RSA Root X1; webpki ignores it). Host prototype (2026-12-14): valid chain accepted, wrong host and non-LE servers rejected with `InvalidCertificate`, handshake ~250 ms on a Mac.
+- Certificate dates are not checked yet (no clock: `InsecureIgnoreDates`); NTP would fix that.
+
 ## Device (probed over USB with esptool)
 
 - Chip: ESP32-S3 (QFN56) rev v0.2, dual core 240MHz, Wi-Fi + BT 5 LE. Flash 16MB, PSRAM 8MB octal, crystal 40MHz.

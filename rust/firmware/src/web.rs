@@ -147,12 +147,13 @@ async fn handle(sock: &mut TcpSocket<'_>, buf: &mut [u8]) -> Result<(), &'static
             let age = |t: u32| if t == 0 { -1 } else { now / 1_000_000 + 1 - t as i64 };
             let ships = crate::feed::SHIPS.lock().await.as_ref().map_or(0, |t| t.count(now));
             let json = alloc::format!(
-                "{{\"uptime_s\":{},\"ships\":{},\"ws_step\":{},\"ws_connects\":{},\"ws_events\":{},\"ws_last_s\":{},\"snap_step\":{},\"snap_ok\":{},\"snap_fail\":{},\"snap_vessels\":{},\"snap_last_s\":{},\"heap_free\":{},\"heap_internal_free\":{},\"wifi_attempts\":{},\"wifi_joined_s\":{},\"wifi_last_fail\":\"{}\"}}\n",
+                "{{\"uptime_s\":{},\"ships\":{},\"ws_step\":{},\"ws_connects\":{},\"ws_events\":{},\"ws_last_s\":{},\"snap_step\":{},\"snap_ok\":{},\"snap_fail\":{},\"snap_vessels\":{},\"snap_last_s\":{},\"heap_free\":{},\"heap_internal_free\":{},\"wifi_attempts\":{},\"wifi_joined_s\":{},\"wifi_last_fail\":\"{}\",\"tls_ms\":{},\"tls_fail\":{}}}\n",
                 now / 1_000_000, ships, WS_STEP.load(Relaxed), WS_CONNECTS.load(Relaxed), WS_EVENTS.load(Relaxed), age(WS_LAST_S.load(Relaxed)),
                 SNAP_STEP.load(Relaxed), SNAP_OK.load(Relaxed), SNAP_FAIL.load(Relaxed), SNAP_VESSELS.load(Relaxed), age(SNAP_LAST_S.load(Relaxed)),
                 esp_alloc::HEAP.free(), esp_alloc::HEAP.free_caps(esp_alloc::MemoryCapability::Internal.into()),
                 crate::net::stats::ATTEMPTS.load(Relaxed), crate::net::stats::JOINED_S.load(Relaxed),
-                crate::net::stats::LAST_FAIL.lock(|s| s.borrow().clone())
+                crate::net::stats::LAST_FAIL.lock(|s| s.borrow().clone()),
+                TLS_MS.load(Relaxed), TLS_FAIL.load(Relaxed)
             );
             respond(sock, "200 OK", "application/json", json.as_bytes()).await
         }

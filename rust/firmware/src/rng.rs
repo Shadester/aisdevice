@@ -1,23 +1,18 @@
-//! esp-hal's hardware RNG as a rand_core generator (random while the radio is on).
-use rand_core::{CryptoRng, RngCore};
+//! The hardware RNG as embassy-crypto's global random source (TLS key shares and nonces). Random while the radio is on.
+use embassy_crypto::driver::Rng;
 
-pub struct HwRng(pub esp_hal::rng::Rng);
+struct HwRng;
 
-impl RngCore for HwRng {
-    fn next_u32(&mut self) -> u32 {
-        self.0.random()
-    }
-    fn next_u64(&mut self) -> u64 {
-        (u64::from(self.next_u32()) << 32) | u64::from(self.next_u32())
-    }
-    fn fill_bytes(&mut self, dest: &mut [u8]) {
-        for chunk in dest.chunks_mut(4) {
-            chunk.copy_from_slice(&self.next_u32().to_le_bytes()[..chunk.len()]);
+impl Rng for HwRng {
+    fn fill_bytes(buf: &mut [u8]) {
+        let rng = esp_hal::rng::Rng::new();
+        for chunk in buf.chunks_mut(4) {
+            chunk.copy_from_slice(&rng.random().to_le_bytes()[..chunk.len()]);
         }
     }
-    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), rand_core::Error> {
-        self.fill_bytes(dest);
-        Ok(())
-    }
 }
-impl CryptoRng for HwRng {}
+
+embassy_crypto::rng_impl!(HwRng);
+
+// link the pure-Rust primitives (SHA-2, HMAC, AES-GCM, P-256, P-384) into embassy-crypto
+use embassy_crypto_rustcrypto as _;

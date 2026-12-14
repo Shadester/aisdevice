@@ -7,10 +7,9 @@ use embassy_net::{dns::DnsQueryType, tcp::TcpSocket, Stack};
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, mutex::Mutex, signal::Signal};
 use embassy_time::{Duration, Instant, Timer};
 use embedded_io_async::{Read, Write};
-use embedded_tls::{Aes128GcmSha256, TlsConfig, TlsConnection, TlsContext, UnsecureProvider};
+use embedded_tls::{webpki::CertVerifier, Aes128GcmSha256, Certificate, InsecureIgnoreDates, TlsConfig, TlsConnection, TlsContext};
 use log::{info, warn};
 
-use crate::rng::HwRng;
 
 pub const HOST: &str = "ais.openwaters.io";
 /// Shared between the feed tasks and the UI.
@@ -33,6 +32,9 @@ pub mod stats {
     pub static SNAP_LAST_S: AtomicU32 = AtomicU32::new(0);
     pub static SNAP_VESSELS: AtomicU32 = AtomicU32::new(0);
     pub static SNAP_STEP: AtomicU32 = AtomicU32::new(0);
+    /// duration of the last TLS handshake incl. certificate verification, ms
+    pub static TLS_MS: AtomicU32 = AtomicU32::new(0);
+    pub static TLS_FAIL: AtomicU32 = AtomicU32::new(0);
 }
 use core::sync::atomic::Ordering::Relaxed;
 
@@ -44,10 +46,13 @@ pub fn now_us() -> i64 {
     Instant::now().as_micros() as i64
 }
 
-/// DNS + TCP + TLS 1.3 handshake. Certificates are not verified yet (`UnsecureProvider`): the data is public ship positions,
-/// but a man in the middle could feed fake ones. TODO: verify against the ISRG roots.
+/// The only trust anchor: Let's Encrypt's ECDSA root. Open Waters' chain is leaf <- YE1 <- Root YE <- ISRG Root X2.
+const ROOT: &[u8] = include_bytes!("../certs/isrg-root-x2.der");
+
+/// DNS + TCP + TLS 1.3 handshake with the server certificate chain and name verified against `ROOT`. Certificate dates are
+/// not checked: there is no clock yet (NTP would add one).
 macro_rules! open_tls {
-    ($stack:expr, $rng:expr, $tls:ident) => {
+    ($stack:expr, $tls:ident) => {
         let addr = *$stack.dns_query(HOST, DnsQueryType::A).await.map_err(|_| "dns")?.first().ok_or("dns empty")?;
         info!("{HOST} = {addr}");
         let mut tcp_rx = crate::mem::psram(4096);
@@ -59,9 +64,16 @@ macro_rules! open_tls {
         let mut read_buf = crate::mem::psram(16640);
         let mut write_buf = crate::mem::psram(2048);
         let config = TlsConfig::new().with_server_name(HOST);
-        let mut $tls = TlsConnection::new(socket, &mut read_buf, &mut write_buf);
-        $tls.open(TlsContext::new(&config, UnsecureProvider::new::<Aes128GcmSha256>($rng))).await.map_err(|_| "tls handshake")?;
-        info!("tls up");
+        let mut $tls = TlsConnection::<_, Aes128GcmSha256>::new(socket, &mut read_buf, &mut write_buf);
+        let verifier: CertVerifier<Aes128GcmSha256, InsecureIgnoreDates, 4096> = CertVerifier::new(Certificate::X509(ROOT));
+        let t0 = Instant::now();
+        $tls.open(TlsContext::new(&config, verifier)).await.map_err(|e| {
+            warn!("tls: {e:?}");
+            stats::TLS_FAIL.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            "tls handshake"
+        })?;
+        info!("tls up, certificate verified ({} ms)", t0.elapsed().as_millis());
+        stats::TLS_MS.store(t0.elapsed().as_millis() as u32, core::sync::atomic::Ordering::Relaxed);
     };
 }
 
@@ -105,7 +117,7 @@ pub async fn snapshot_task(stack: Stack<'static>) {
 }
 
 async fn fetch_snapshot(stack: Stack<'static>, body: &mut Vec<u8>) -> Result<(), &'static str> {
-    open_tls!(stack, HwRng(esp_hal::rng::Rng::new()), tls);
+    open_tls!(stack, tls);
     // HTTP/1.0: the server must then answer without chunked transfer encoding, so the body is everything until close
     let req = alloc::format!("GET /v1/vessels?bbox={}&max_age=10m HTTP/1.0\r\nHost: {HOST}\r\nAccept: application/json\r\n\r\n", bbox());
     tls.write_all(req.as_bytes()).await.map_err(|_| "write")?;
@@ -182,7 +194,7 @@ async fn send_frame<W: Write>(w: &mut W, opcode: u8, payload: &[u8], key: [u8; 4
 
 async fn stream(stack: Stack<'static>) -> Result<(), &'static str> {
     let mut rng = esp_hal::rng::Rng::new();
-    open_tls!(stack, HwRng(esp_hal::rng::Rng::new()), tls);
+    open_tls!(stack, tls);
     let key = b"aisdevice-ws-key"; // Sec-WebSocket-Key: any 16 bytes, base64; the server only echoes a hash
     let b64 = base64_16(key);
     let req = alloc::format!(
@@ -209,7 +221,8 @@ async fn stream(stack: Stack<'static>) -> Result<(), &'static str> {
     stats::WS_CONNECTS.fetch_add(1, Relaxed);
     stats::WS_STEP.store(2, Relaxed); // streaming
 
-    let mut msg: Vec<u8> = Vec::with_capacity(MSG_MAX);
+    let mut msg = allocator_api2::vec::Vec::with_capacity_in(MSG_MAX, esp_alloc::ExternalMemory); // PSRAM, see mem.rs
+    let mut payload_buf = crate::mem::psram(MSG_MAX);
     let mut oversized = false;
     loop {
         let mut h = [0u8; 2];
@@ -226,7 +239,7 @@ async fn stream(stack: Stack<'static>) -> Result<(), &'static str> {
             len = u64::from_be_bytes(e) as usize;
         }
         // server frames are unmasked
-        let mut payload = vec![0u8; if len <= MSG_MAX { len } else { 0 }];
+        let payload = &mut payload_buf[..if len <= MSG_MAX { len } else { 0 }];
         if len > MSG_MAX {
             let mut sink = [0u8; 512];
             let mut left = len;
@@ -237,7 +250,7 @@ async fn stream(stack: Stack<'static>) -> Result<(), &'static str> {
             }
             oversized = true;
         } else {
-            read_exact(&mut tls, &mut payload).await?;
+            read_exact(&mut tls, payload).await?;
         }
         match opcode {
             0 | 1 | 2 => {
@@ -246,7 +259,7 @@ async fn stream(stack: Stack<'static>) -> Result<(), &'static str> {
                     oversized = len > MSG_MAX;
                 }
                 if !oversized && msg.len() + payload.len() <= MSG_MAX {
-                    msg.extend_from_slice(&payload);
+                    msg.extend_from_slice(payload);
                 } else {
                     oversized = true;
                 }
@@ -264,7 +277,7 @@ async fn stream(stack: Stack<'static>) -> Result<(), &'static str> {
                 }
             }
             8 => return Ok(()),
-            9 => send_frame(&mut tls, 10, &payload, rng.random().to_le_bytes()).await?, // pong echoes the ping payload
+            9 => send_frame(&mut tls, 10, payload, rng.random().to_le_bytes()).await?, // pong echoes the ping payload
             _ => {}
         }
     }

@@ -70,8 +70,14 @@ embedded-graphics = "0.8"
 mipidsi = "0.9"
 embedded-hal-bus = "0.3"
 embedded-hal = "1"
-embedded-tls = { version = "0.18", default-features = false, features = ["log"] }
-rand_core = "0.6"
+# Unreleased main for certificate verification without `ring` (PR #219); switch to crates.io once released. See CLAUDE.md.
+embedded-tls = { git = "https://github.com/drogue-iot/embedded-tls", rev = "cf5f25f13a31ffcd40904def44b942c1b6c9425b", default-features = false, features = ["log", "webpki", "p256", "p384"] }
+embassy-crypto = { version = "0.1.0", git = "https://github.com/embassy-rs/embassy", rev = "443643e3291cad2b46d536b708bc2fc8fe2b17ab" }
+embassy-crypto-rustcrypto = { version = "0.1.0", git = "https://github.com/embassy-rs/embassy", rev = "443643e3291cad2b46d536b708bc2fc8fe2b17ab", features = [
+  "embassy-crypto-sha256", "embassy-crypto-sha384", "embassy-crypto-hmac-sha256", "embassy-crypto-hmac-sha384",
+  "embassy-crypto-aes128-gcm", "embassy-crypto-p256-arith", "embassy-crypto-p256-ecdh", "embassy-crypto-p256-ecdsa",
+  "embassy-crypto-p384-arith", "embassy-crypto-p384-ecdh", "embassy-crypto-p384-ecdsa",
+] }
 embassy-sync = "0.9.0"
 esp-storage = { version = "0.10", features = ["esp32s3"] }
 heapless = "0.8"
