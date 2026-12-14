@@ -3,9 +3,9 @@
 use alloc::{vec, vec::Vec};
 
 use embassy_net::{tcp::TcpSocket, Stack};
-use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, mutex::Mutex};
+use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, channel::Channel, mutex::Mutex};
 use embassy_time::{Duration, Timer};
-use embedded_io_async::{Read, Write};
+use embedded_io_async::Write;
 use esp_bootloader_esp_idf::{ota::OtaImageState, ota_updater::OtaUpdater, partitions::PARTITION_TABLE_MAX_LEN};
 use esp_storage::FlashStorage;
 use log::{info, warn};
@@ -16,6 +16,19 @@ const SECTOR: usize = 4096;
 /// The frame that is on the display (RGB565), shared with the UI for screenshots.
 pub static FRAME: Mutex<CriticalSectionRawMutex, Vec<u16>> = Mutex::new(Vec::new());
 pub static FLASH: Mutex<CriticalSectionRawMutex, Option<FlashStorage<'static>>> = Mutex::new(None);
+/// Debug commands for the UI: the main loop applies them. The HTTP side only queues them.
+pub enum Cmd {
+    Select(u32),
+    Page(crate::ui::Page),
+    View(f32, f32, f32),
+    /// None = the moving-only switch
+    Filter(Option<usize>, bool),
+}
+pub static CMDS: Channel<CriticalSectionRawMutex, Cmd, 4> = Channel::new();
+/// Current view and filter mask as JSON, refreshed by the main loop after each redraw.
+pub static VIEW_JSON: Mutex<CriticalSectionRawMutex, heapless::String<200>> = Mutex::new(heapless::String::new());
+pub static FILTER_MASK: core::sync::atomic::AtomicU16 = core::sync::atomic::AtomicU16::new(0);
+
 pub const W: usize = 320;
 pub const H: usize = 480;
 
@@ -86,25 +99,31 @@ pub async fn http_task(stack: Stack<'static>) {
     let mut rx = vec![0u8; 4096];
     let mut tx = vec![0u8; 4096];
     let mut buf = vec![0u8; 2048];
+    // one socket per task, reused: creating a socket per request leaked stack socket slots
+    let mut sock = TcpSocket::new(stack, &mut rx, &mut tx);
+    sock.set_timeout(Some(Duration::from_secs(30)));
     loop {
-        let mut sock = TcpSocket::new(stack, &mut rx, &mut tx);
-        sock.set_timeout(Some(Duration::from_secs(30)));
-        if sock.accept(80).await.is_err() {
+        if let Err(e) = sock.accept(80).await {
+            warn!("http accept: {e:?} (state {:?})", sock.state());
+            sock.abort();
+            Timer::after(Duration::from_millis(100)).await;
             continue;
         }
+        info!("http: accepted from {:?}", sock.remote_endpoint());
         if let Err(e) = handle(&mut sock, &mut buf).await {
             warn!("http: {e}");
         }
-        sock.close();
-        let _ = sock.flush().await;
+        info!("http: done");
+        // every handler flushed its response already, so dropping the connection loses nothing. (A graceful close() plus
+        // flush() hung here for good when the peer did not answer the FIN.)
         sock.abort();
-        // let the stack release the socket before reusing the buffers
-        Timer::after(Duration::from_millis(20)).await;
+        Timer::after(Duration::from_millis(10)).await;
     }
 }
 
 async fn handle(sock: &mut TcpSocket<'_>, buf: &mut [u8]) -> Result<(), &'static str> {
     let req = read_request(sock, buf).await?;
+    info!("http: {} {}", req.method.as_str(), req.path.as_str());
     if !req.authorized {
         return respond(sock, "401 Unauthorized", "text/plain", b"bad token\n").await;
     }
@@ -112,8 +131,57 @@ async fn handle(sock: &mut TcpSocket<'_>, buf: &mut [u8]) -> Result<(), &'static
     match (req.method.as_str(), path) {
         ("GET", "/screenshot") => screenshot(sock).await,
         ("POST", "/ota") => ota(sock, &req, buf).await,
+        ("GET", "/view") => {
+            let q = query(&req.path);
+            if let (Some(lat), Some(lon), Some(zf)) = (q_f32(q, "lat"), q_f32(q, "lon"), q_f32(q, "zf")) {
+                CMDS.send(Cmd::View(lat, lon, zf)).await;
+                Timer::after(Duration::from_millis(400)).await; // let the UI apply it before reading back
+            }
+            let json = VIEW_JSON.lock().await.clone();
+            respond(sock, "200 OK", "application/json", json.as_bytes()).await
+        }
+        ("GET", "/select") => match q_str(query(&req.path), "mmsi").and_then(|m| m.parse::<u32>().ok()) {
+            Some(m) => {
+                CMDS.send(Cmd::Select(m)).await;
+                respond(sock, "200 OK", "text/plain", b"ok\n").await
+            }
+            None => respond(sock, "400 Bad Request", "text/plain", b"need ?mmsi=\n").await,
+        },
+        ("GET", "/page") => {
+            use crate::ui::Page;
+            let page = match q_str(query(&req.path), "name") {
+                Some("map") => Page::Map,
+                Some("list") => Page::List,
+                Some("filter") => Page::Filter,
+                _ => return respond(sock, "400 Bad Request", "text/plain", b"need ?name=map|list|filter\n").await,
+            };
+            CMDS.send(Cmd::Page(page)).await;
+            respond(sock, "200 OK", "text/plain", b"ok\n").await
+        }
+        ("GET", "/filter") => {
+            let q = query(&req.path);
+            if let (Some(cat), Some(on)) = (q_str(q, "cat"), q_str(q, "on")) {
+                let cat = if cat == "moving" { None } else { cat.parse().ok() };
+                CMDS.send(Cmd::Filter(cat, on == "1")).await;
+                Timer::after(Duration::from_millis(400)).await;
+            }
+            let json = alloc::format!("{{\"mask\":{}}}\n", FILTER_MASK.load(core::sync::atomic::Ordering::Relaxed));
+            respond(sock, "200 OK", "application/json", json.as_bytes()).await
+        }
         _ => respond(sock, "404 Not Found", "text/plain", b"not found\n").await,
     }
+}
+
+fn query(path: &str) -> &str {
+    path.split_once('?').map_or("", |(_, q)| q)
+}
+
+fn q_str<'a>(q: &'a str, key: &str) -> Option<&'a str> {
+    q.split('&').find_map(|kv| kv.split_once('=').filter(|(k, _)| *k == key).map(|(_, v)| v))
+}
+
+fn q_f32(q: &str, key: &str) -> Option<f32> {
+    q_str(q, key)?.parse().ok()
 }
 
 fn put32(p: &mut [u8], v: u32) {
@@ -122,7 +190,7 @@ fn put32(p: &mut [u8], v: u32) {
 
 /// The composed frame as a top-down 24-bit BMP.
 async fn screenshot(sock: &mut TcpSocket<'_>) -> Result<(), &'static str> {
-    let frame = FRAME.lock().await.clone(); // copy, so the UI is not blocked while the bytes go out over Wi-Fi
+    let frame: Vec<u16> = FRAME.lock().await.iter().take(W * H).copied().collect(); // copy, so the UI is not blocked while the bytes go out over Wi-Fi
     if frame.len() != W * H {
         return respond(sock, "503 Service Unavailable", "text/plain", b"no frame yet\n").await;
     }

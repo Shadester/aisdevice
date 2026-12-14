@@ -3,15 +3,9 @@
 #![no_std]
 #![no_main]
 
-use alloc::{vec, vec::Vec};
+use alloc::vec;
 use core::cell::RefCell;
 
-use aiscore::{
-    draw::{self, rgb565},
-    raster::{self, Colors, Scratch},
-    region::*,
-    view::View,
-};
 
 use embassy_executor::Spawner;
 use embassy_time::{Duration, Instant, Timer};
@@ -53,6 +47,8 @@ mod feed;
 mod rng;
 #[path = "../web.rs"]
 mod web;
+#[path = "../ui.rs"]
+mod ui;
 
 const TCA_ADDR: u8 = 0x20;
 const TCA_LCD_RST_BIT: u8 = 1; // expander pin 1 (LCD Wizard claims 0; Waveshare demo uses 1)
@@ -119,7 +115,7 @@ async fn main(spawner: Spawner) -> ! {
     let rng = esp_hal::rng::Rng::new();
     let stack = net::start(spawner, controller, (u64::from(rng.random()) << 32) | u64::from(rng.random()));
     *web::FLASH.lock().await = Some(esp_storage::FlashStorage::new(p.FLASH));
-    *web::FRAME.lock().await = vec![0u16; (W * H) as usize];
+    *web::FRAME.lock().await = vec![0u16; (ui::MAX_DIM * ui::MAX_DIM) as usize];
     spawner.spawn(web::http_task(stack).unwrap());
     spawner.spawn(web::http_task(stack).unwrap());
     spawner.spawn(web::mark_valid_task().unwrap());
@@ -127,46 +123,53 @@ async fn main(spawner: Spawner) -> ! {
     spawner.spawn(feed::stream_task(stack).unwrap());
     spawner.spawn(feed::snapshot_task(stack).unwrap());
 
-    let mut app = App::new();
-    app.render_map();
-    app.present(&mut display).await;
-    let mut last_refresh = Instant::now();
+    let mut app = ui::App::new(W, H);
+    refresh_ships(&mut app).await;
+    present(&mut app, &mut display).await;
 
     let mut touch_dev = CriticalSectionDevice::new(bus);
-    let mut down: Option<(i32, i32)> = None; // where the finger went down
+    let mut pressed = false;
     let mut last = (0, 0);
-    let mut dragging = false;
     let mut last_present = Instant::now();
+    let mut last_refresh = Instant::now();
     loop {
         match read_touch(&mut touch_dev) {
             Some((x, y)) => {
                 let (x, y) = (x as i32, y as i32);
-                let (x0, y0) = *down.get_or_insert((x, y));
+                if pressed {
+                    app.moved(x, y);
+                } else {
+                    app.down(x, y);
+                    pressed = true;
+                }
                 last = (x, y);
-                let (dx, dy) = (x - x0, y - y0);
-                if (dx.abs() + dy.abs() >= DRAG_PX || dragging) && last_present.elapsed() >= Duration::from_millis(60) {
-                    dragging = true;
-                    app.present_shifted(&mut display, dx, dy).await;
-                    last_present = Instant::now();
-                }
             }
-            None => {
-                if let Some((x0, y0)) = down.take() {
-                    dragging = false;
-                    let (dx, dy) = (last.0 - x0, last.1 - y0);
-                    if dx.abs() + dy.abs() < DRAG_PX {
-                        app.tap(last.0, last.1);
-                    } else {
-                        app.pan(dx, dy);
-                    }
-                    app.present(&mut display).await;
-                }
+            None if pressed => {
+                pressed = false;
+                app.up(last.0, last.1);
+            }
+            None => {}
+        }
+        while let Ok(cmd) = web::CMDS.try_receive() {
+            match cmd {
+                web::Cmd::Select(m) => app.debug_select(m),
+                web::Cmd::Page(p) => app.debug_page(p),
+                web::Cmd::View(lat, lon, zf) => app.debug_view(lat, lon, zf),
+                web::Cmd::Filter(c, on) => app.debug_filter(c, on),
             }
         }
-        if down.is_none() && last_refresh.elapsed() >= Duration::from_secs(2) {
+        if app.filter_changed {
+            app.filter_changed = false;
+            refresh_ships(&mut app).await;
+        }
+        if last_refresh.elapsed() >= Duration::from_secs(2) && !pressed {
             last_refresh = Instant::now();
-            app.refresh_ships().await;
-            app.present(&mut display).await;
+            refresh_ships(&mut app).await;
+        }
+        // while a finger is down, redraw at most every 60 ms (a full frame takes ~120 ms to send)
+        if app.dirty && (!pressed || last_present.elapsed() >= Duration::from_millis(60)) {
+            present(&mut app, &mut display).await;
+            last_present = Instant::now();
         }
         Timer::after(Duration::from_millis(5)).await;
     }
@@ -174,131 +177,24 @@ async fn main(spawner: Spawner) -> ! {
 
 const W: i32 = 320;
 const H: i32 = 480;
-const DRAG_PX: i32 = 10;
-const COLORS: Colors = Colors { water: rgb565(0xDCEBF7), land: rgb565(0xE2EED6), shore: rgb565(0x7E9C8A) };
-const SHIP: u16 = rgb565(0x1565C0);
-const BUTTON: u16 = rgb565(0x42A5F5);
 
-/// Map state: view, cached base map and the frame that goes to the display.
-struct App {
-    view: View,
-    base: Vec<u16>,
-    cross: Vec<i16>,
-    count: Vec<u8>,
-    /// (lat, lon, speed over ground kn, course deg) of the ships to draw, refreshed from the ship table
-    ships: Vec<(f32, f32, f32, f32)>,
+async fn refresh_ships(app: &mut ui::App) {
+    let guard = feed::SHIPS.lock().await;
+    if let Some(table) = guard.as_ref() {
+        app.set_ships(table.iter_fresh(feed::now_us()));
+    }
 }
 
-impl App {
-    fn new() -> Self {
-        let mut view = View::new(W, H, PORTRAIT_LAT, PORTRAIT_LON);
-        view.set_scale(PORTRAIT_SCALE);
-        view.clamp();
-        App {
-            view,
-            base: vec![0; (W * H) as usize],
-            cross: vec![0; H as usize * raster::MAX_CROSS],
-            count: vec![0; H as usize],
-            ships: Vec::new(),
-        }
-    }
-
-    async fn refresh_ships(&mut self) {
-        let guard = feed::SHIPS.lock().await;
-        if let Some(table) = guard.as_ref() {
-            self.ships.clear();
-            self.ships.extend(table.iter_fresh(feed::now_us()).map(|s| (s.lat, s.lon, s.sog, s.cog)));
-        }
-    }
-
-    fn render_map(&mut self) {
-        let t = Instant::now();
-        raster::coast(&mut self.base, &self.view, &mut Scratch { cross: &mut self.cross, count: &mut self.count }, COLORS);
-        info!("map rendered in {} ms", t.elapsed().as_millis());
-    }
-
-    fn pan(&mut self, dx: i32, dy: i32) {
-        self.view.lat += dy as f32 / self.view.scale;
-        self.view.lon -= dx as f32 / (self.view.scale * COS_LAT);
-        self.view.clamp();
-        self.render_map();
-    }
-
-    fn zoom(&mut self, by: f32) {
-        let zf = (self.view.zf + 0.5) as i32 as f32 + by; // zf is never negative
-        if (0.0..=aiscore::view::ZOOM_MAX).contains(&zf) {
-            self.view.set_zoom(zf);
-            self.view.clamp();
-            self.render_map();
-        }
-    }
-
-    fn tap(&mut self, x: i32, y: i32) {
-        if x >= W - 52 && x < W - 8 {
-            match y {
-                8..=51 => self.zoom(1.0),
-                58..=101 => self.zoom(-1.0),
-                _ => {}
-            }
-        }
-    }
-
-    /// Compose the base map, ships and buttons into `frame` and push it to the display.
-    async fn present<D: DrawTarget<Color = Rgb565>>(&mut self, display: &mut D) {
-        self.present_shifted(display, 0, 0).await;
-    }
-
-    /// Like `present`, with the cached map slid by (dx, dy) px: live feedback while the finger drags.
-    async fn present_shifted<D: DrawTarget<Color = Rgb565>>(&mut self, display: &mut D, dx: i32, dy: i32) {
-        let t = Instant::now();
-        let mut guard = web::FRAME.lock().await; // shared with /screenshot
-        let frame: &mut Vec<u16> = &mut guard;
-        if (dx, dy) == (0, 0) {
-            frame.copy_from_slice(&self.base);
-        } else {
-            let w = W as usize;
-            for y in 0..H {
-                let row = &mut frame[y as usize * w..(y as usize + 1) * w];
-                let sy = y - dy;
-                if !(0..H).contains(&sy) {
-                    row.fill(COLORS.water);
-                    continue;
-                }
-                let src = &self.base[sy as usize * w..(sy as usize + 1) * w];
-                row.fill(COLORS.water);
-                let (x0, x1) = (dx.max(0), (W + dx).min(W));
-                if x0 < x1 {
-                    row[x0 as usize..x1 as usize].copy_from_slice(&src[(x0 - dx) as usize..(x1 - dx) as usize]);
-                }
-            }
-        }
-        for &(lat, lon, sog, cog) in &self.ships {
-            let (x, y) = (self.view.x(lon) as i32 + dx, self.view.y(lat) as i32 + dy);
-            if sog < 0.5 {
-                draw::square(frame, W, H, x, y, SHIP);
-            } else {
-                draw::arrow(frame, W, H, x, y, cog, SHIP);
-            }
-        }
-        for (y0, plus) in [(8, true), (58, false)] {
-            for y in y0..y0 + 44 {
-                for x in W - 52..W - 8 {
-                    frame[(y * W + x) as usize] = BUTTON;
-                }
-            }
-            let (cx, cy) = (W - 30, y0 + 22);
-            for k in -10..=10 {
-                frame[((cy + k / 5 * 0) * W + cx + k) as usize] = 0xFFFF;
-                frame[((cy + 1) * W + cx + k) as usize] = 0xFFFF;
-                if plus {
-                    frame[((cy + k) * W + cx) as usize] = 0xFFFF;
-                    frame[((cy + k) * W + cx + 1) as usize] = 0xFFFF;
-                }
-            }
-        }
-        let _ = display.fill_contiguous(&Rectangle::new(Point::zero(), Size::new(W as u32, H as u32)), frame.iter().map(|&p| Rgb565::from(RawU16::new(p))));
-        info!("presented in {} ms", t.elapsed().as_millis());
-    }
+/// Draw the UI into the shared frame buffer and send it to the display.
+async fn present<D: DrawTarget<Color = Rgb565>>(app: &mut ui::App, display: &mut D) {
+    let t = Instant::now();
+    let mut frame = web::FRAME.lock().await; // shared with /screenshot
+    let n = (app.w * app.h) as usize;
+    app.draw(&mut frame[..n]);
+    let _ = display.fill_contiguous(&Rectangle::new(Point::zero(), Size::new(app.w as u32, app.h as u32)), frame[..n].iter().map(|&p| Rgb565::from(RawU16::new(p))));
+    *web::VIEW_JSON.lock().await = app.view_json();
+    web::FILTER_MASK.store(app.filter.0, core::sync::atomic::Ordering::Relaxed);
+    info!("presented in {} ms", t.elapsed().as_millis());
 }
 
 /// The display has no chip-select pin: a SpiDevice that never selects anything.

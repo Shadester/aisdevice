@@ -9,7 +9,7 @@ use static_cell::StaticCell;
 const SSID: &str = env!("WIFI_SSID");
 const PASS: &str = env!("WIFI_PASS");
 
-static RESOURCES: StaticCell<StackResources<6>> = StaticCell::new();
+static RESOURCES: StaticCell<StackResources<8>> = StaticCell::new();
 
 pub fn start(spawner: Spawner, mut controller: WifiController<'static>, seed: u64) -> Stack<'static> {
     let config = Config::Station(
