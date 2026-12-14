@@ -73,6 +73,8 @@ embedded-hal = "1"
 embedded-tls = { version = "0.18", default-features = false, features = ["log"] }
 rand_core = "0.6"
 embassy-sync = "0.9.0"
+esp-storage = { version = "0.10", features = ["esp32s3"] }
+heapless = "0.8"
 
 
 # For fine tuning these settings, please refer to https://doc.rust-lang.org/cargo/reference/profiles.html

@@ -8,7 +8,7 @@ Bare-metal Rust (`esp-hal` + Embassy, no ESP-IDF) for the same board. Branch `ru
 
 ## Flashing
 
-There is no Rust OTA yet, so flash over USB. The partition layout is the same as the C firmware (`../partitions.csv`), so `idf.py flash` brings the C firmware back.
+Over Wi-Fi once a Rust image is on the device: `rust/ota.sh <device-ip>` (also `GET /screenshot`, same `X-Token` header as the C firmware). Rollback works the same way: an image must run 15 s or the bootloader goes back to the old slot. First time, or to recover, flash over USB. The partition layout is the same as the C firmware (`../partitions.csv`), so `idf.py flash` brings the C firmware back.
 
 ```
 espflash save-image --chip esp32s3 --flash-size 16mb target/xtensa-esp32s3-none-elf/release/aisfw /tmp/aisfw.bin
@@ -26,4 +26,4 @@ Known gaps against the C firmware:
 
 - **TLS certificates are not verified** (`UnsecureProvider` in `embedded-tls`). The feed is public data, but a man in the middle could feed fake ships. TODO: verify against the ISRG roots.
 - Two TLS handshakes at once did not finish on the RAM budget, so the first snapshot runs before the websocket connects, and the 10-minute snapshot refresh may overlap with the open websocket (not yet observed to fail).
-- Not ported yet: ship card + QR code, ship list, filter page, auto-rotation, status text, HTTP server (OTA, screenshot, debug endpoints).
+- Not ported yet: ship card + QR code, ship list, filter page, auto-rotation, status text, the debug endpoints (`/view`, `/select`, `/page`, `/filter`). HTTP server with `/screenshot` and `/ota` (rollback guard) is done.

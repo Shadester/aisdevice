@@ -51,6 +51,8 @@ mod net;
 mod feed;
 #[path = "../rng.rs"]
 mod rng;
+#[path = "../web.rs"]
+mod web;
 
 const TCA_ADDR: u8 = 0x20;
 const TCA_LCD_RST_BIT: u8 = 1; // expander pin 1 (LCD Wizard claims 0; Waveshare demo uses 1)
@@ -116,13 +118,18 @@ async fn main(spawner: Spawner) -> ! {
     let controller = esp_radio::wifi::WifiController::new(p.WIFI, Default::default()).expect("wifi");
     let rng = esp_hal::rng::Rng::new();
     let stack = net::start(spawner, controller, (u64::from(rng.random()) << 32) | u64::from(rng.random()));
+    *web::FLASH.lock().await = Some(esp_storage::FlashStorage::new(p.FLASH));
+    *web::FRAME.lock().await = vec![0u16; (W * H) as usize];
+    spawner.spawn(web::http_task(stack).unwrap());
+    spawner.spawn(web::http_task(stack).unwrap());
+    spawner.spawn(web::mark_valid_task().unwrap());
     *feed::SHIPS.lock().await = Some(aiscore::ships::ShipTable::new());
     spawner.spawn(feed::stream_task(stack).unwrap());
     spawner.spawn(feed::snapshot_task(stack).unwrap());
 
     let mut app = App::new();
     app.render_map();
-    app.present(&mut display);
+    app.present(&mut display).await;
     let mut last_refresh = Instant::now();
 
     let mut touch_dev = CriticalSectionDevice::new(bus);
@@ -139,7 +146,7 @@ async fn main(spawner: Spawner) -> ! {
                 let (dx, dy) = (x - x0, y - y0);
                 if (dx.abs() + dy.abs() >= DRAG_PX || dragging) && last_present.elapsed() >= Duration::from_millis(60) {
                     dragging = true;
-                    app.present_shifted(&mut display, dx, dy);
+                    app.present_shifted(&mut display, dx, dy).await;
                     last_present = Instant::now();
                 }
             }
@@ -152,14 +159,14 @@ async fn main(spawner: Spawner) -> ! {
                     } else {
                         app.pan(dx, dy);
                     }
-                    app.present(&mut display);
+                    app.present(&mut display).await;
                 }
             }
         }
         if down.is_none() && last_refresh.elapsed() >= Duration::from_secs(2) {
             last_refresh = Instant::now();
             app.refresh_ships().await;
-            app.present(&mut display);
+            app.present(&mut display).await;
         }
         Timer::after(Duration::from_millis(5)).await;
     }
@@ -176,7 +183,6 @@ const BUTTON: u16 = rgb565(0x42A5F5);
 struct App {
     view: View,
     base: Vec<u16>,
-    frame: Vec<u16>,
     cross: Vec<i16>,
     count: Vec<u8>,
     /// (lat, lon, speed over ground kn, course deg) of the ships to draw, refreshed from the ship table
@@ -191,7 +197,6 @@ impl App {
         App {
             view,
             base: vec![0; (W * H) as usize],
-            frame: vec![0; (W * H) as usize],
             cross: vec![0; H as usize * raster::MAX_CROSS],
             count: vec![0; H as usize],
             ships: Vec::new(),
@@ -239,19 +244,21 @@ impl App {
     }
 
     /// Compose the base map, ships and buttons into `frame` and push it to the display.
-    fn present<D: DrawTarget<Color = Rgb565>>(&mut self, display: &mut D) {
-        self.present_shifted(display, 0, 0);
+    async fn present<D: DrawTarget<Color = Rgb565>>(&mut self, display: &mut D) {
+        self.present_shifted(display, 0, 0).await;
     }
 
     /// Like `present`, with the cached map slid by (dx, dy) px: live feedback while the finger drags.
-    fn present_shifted<D: DrawTarget<Color = Rgb565>>(&mut self, display: &mut D, dx: i32, dy: i32) {
+    async fn present_shifted<D: DrawTarget<Color = Rgb565>>(&mut self, display: &mut D, dx: i32, dy: i32) {
         let t = Instant::now();
+        let mut guard = web::FRAME.lock().await; // shared with /screenshot
+        let frame: &mut Vec<u16> = &mut guard;
         if (dx, dy) == (0, 0) {
-            self.frame.copy_from_slice(&self.base);
+            frame.copy_from_slice(&self.base);
         } else {
             let w = W as usize;
             for y in 0..H {
-                let row = &mut self.frame[y as usize * w..(y as usize + 1) * w];
+                let row = &mut frame[y as usize * w..(y as usize + 1) * w];
                 let sy = y - dy;
                 if !(0..H).contains(&sy) {
                     row.fill(COLORS.water);
@@ -268,28 +275,28 @@ impl App {
         for &(lat, lon, sog, cog) in &self.ships {
             let (x, y) = (self.view.x(lon) as i32 + dx, self.view.y(lat) as i32 + dy);
             if sog < 0.5 {
-                draw::square(&mut self.frame, W, H, x, y, SHIP);
+                draw::square(frame, W, H, x, y, SHIP);
             } else {
-                draw::arrow(&mut self.frame, W, H, x, y, cog, SHIP);
+                draw::arrow(frame, W, H, x, y, cog, SHIP);
             }
         }
         for (y0, plus) in [(8, true), (58, false)] {
             for y in y0..y0 + 44 {
                 for x in W - 52..W - 8 {
-                    self.frame[(y * W + x) as usize] = BUTTON;
+                    frame[(y * W + x) as usize] = BUTTON;
                 }
             }
             let (cx, cy) = (W - 30, y0 + 22);
             for k in -10..=10 {
-                self.frame[((cy + k / 5 * 0) * W + cx + k) as usize] = 0xFFFF;
-                self.frame[((cy + 1) * W + cx + k) as usize] = 0xFFFF;
+                frame[((cy + k / 5 * 0) * W + cx + k) as usize] = 0xFFFF;
+                frame[((cy + 1) * W + cx + k) as usize] = 0xFFFF;
                 if plus {
-                    self.frame[((cy + k) * W + cx) as usize] = 0xFFFF;
-                    self.frame[((cy + k) * W + cx + 1) as usize] = 0xFFFF;
+                    frame[((cy + k) * W + cx) as usize] = 0xFFFF;
+                    frame[((cy + k) * W + cx + 1) as usize] = 0xFFFF;
                 }
             }
         }
-        let _ = display.fill_contiguous(&Rectangle::new(Point::zero(), Size::new(W as u32, H as u32)), self.frame.iter().map(|&p| Rgb565::from(RawU16::new(p))));
+        let _ = display.fill_contiguous(&Rectangle::new(Point::zero(), Size::new(W as u32, H as u32)), frame.iter().map(|&p| Rgb565::from(RawU16::new(p))));
         info!("presented in {} ms", t.elapsed().as_millis());
     }
 }
