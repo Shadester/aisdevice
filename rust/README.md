@@ -24,7 +24,9 @@ Done: `aiscore` (view, rasterizer, ship text, filter, ship table, feed parsing),
 
 Known gaps against the C firmware:
 
-- **TLS:** the server certificate chain and name are verified against ISRG Root X2 (`firmware/certs/isrg-root-x2.der`), using unreleased `embedded-tls` main pinned to a git rev (see CLAUDE.md: switch to crates.io once released). Handshake incl. verification ~1.7-2.1 s on the device; it runs on the executor, so the UI pauses briefly. Certificate dates are not checked yet (no clock; NTP would add one).
+- **TLS:** the server certificate chain and name are verified against ISRG Root X2 (`firmware/certs/isrg-root-x2.der`), using unreleased `embedded-tls` main pinned to a git rev (see CLAUDE.md: switch to crates.io once released). Handshake incl. verification ~1.7-2.1 s on the device. Certificate dates are not checked yet (no clock; NTP would add one).
+- Two cores: core 0 runs Wi-Fi, the feed, HTTP and mDNS; core 1 runs the UI (display, touch, rotation), so a TLS handshake no longer freezes the screen or the HTTP server (reachable ~7 s after a reset). Flash writes (OTA, filter, rollback mark) happen on core 0 while the UI core parks itself in RAM (`web::with_ui_parked`); esp-storage's hardware auto-park deadlocked when it stopped the UI core inside a critical section.
+- mDNS: answers `aisdevice.local` (A record), so `rust/ota.sh` and curl work without the IP.
 - TLS, TCP and HTTP buffers live in PSRAM (`mem.rs`): in internal RAM, two TLS sessions starved the Wi-Fi driver and nothing connected (0 ships). With the websocket open about 61 KB of internal RAM stays free.
 - UI done and checked on the device: map, status line, ship card with QR code, ship list, filter page (saved across reboots in the unused `phy_init` partition), pinch zoom, auto-rotation (all four holds, touch included), debug endpoints (`/view`, `/select`, `/page`, `/filter`).
 - Wi-Fi: an OTA reboot first leaves the access point cleanly (`net::LEAVE`); without it the AP often refused the next join for minutes.

@@ -1,7 +1,9 @@
 //! AIS ship tracker, bare-metal Rust (esp-hal + Embassy) for the Waveshare ESP32-S3-Touch-LCD-3.5-C.
-//! Step 2: board bring-up. I2C, LCD reset through the TCA9554 expander, ST7796 over SPI, FT6336 touch.
+//! Core 0 runs the network (Wi-Fi, TLS feed, HTTP, mDNS); core 1 runs the UI (display, touch, rotation). A TLS handshake
+//! computes for ~2 s without yielding, so on one shared executor it froze the screen and the HTTP server.
 #![no_std]
 #![no_main]
+#![feature(asm_experimental_arch)] // Xtensa inline asm: web::park_in_ram masks interrupts on its own core only
 
 use alloc::vec;
 use core::cell::RefCell;
@@ -13,7 +15,7 @@ use embedded_graphics::{
     pixelcolor::{raw::RawU16, Rgb565},
     prelude::*,
 };
-use embedded_hal_bus::{i2c::CriticalSectionDevice, spi::{ExclusiveDevice}};
+use embedded_hal_bus::{i2c::CriticalSectionDevice, spi::{ExclusiveDevice, NoDelay}};
 use esp_backtrace as _;
 use esp_hal::{
     clock::CpuClock,
@@ -23,6 +25,7 @@ use esp_hal::{
     spi::{master::{Config as SpiConfig, Spi}, Mode},
     time::Rate,
     timer::timg::TimerGroup,
+    system::Stack,
     Blocking,
 };
 use log::info;
@@ -32,7 +35,7 @@ use mipidsi::{
     options::{ColorInversion, ColorOrder, Orientation, Rotation},
     Builder,
 };
-use static_cell::StaticCell;
+use static_cell::{ConstStaticCell, StaticCell};
 
 extern crate alloc;
 
@@ -58,6 +61,14 @@ const TOUCH_ADDR: u8 = 0x38;
 type Bus = critical_section::Mutex<RefCell<I2c<'static, Blocking>>>;
 static I2C_BUS: StaticCell<Bus> = StaticCell::new();
 static DI_BUF: StaticCell<[u8; 4096]> = StaticCell::new();
+static UI_CORE_STACK: ConstStaticCell<Stack<32768>> = ConstStaticCell::new(Stack::new());
+static UI_EXECUTOR: StaticCell<esp_rtos::embassy::Executor> = StaticCell::new();
+
+type Display = mipidsi::Display<
+    SpiInterface<'static, ExclusiveDevice<Spi<'static, Blocking>, NoCs, NoDelay>, Output<'static>>,
+    ST7796,
+    mipidsi::NoResetPin,
+>;
 
 /// TCA9554: reg 1 = output, reg 3 = direction (0 = output). The first I2C transaction can fail, so retry.
 fn lcd_reset(i2c: &mut impl embedded_hal::i2c::I2c) {
@@ -122,7 +133,7 @@ async fn main(spawner: Spawner) -> ! {
     let dc = Output::new(p.GPIO3, Level::Low, OutputConfig::default());
     let spi_dev = ExclusiveDevice::new_no_delay(spi, NoCs).unwrap();
     let di = SpiInterface::new(spi_dev, dc, DI_BUF.init([0; 4096]));
-    let mut display = Builder::new(ST7796, di)
+    let display: Display = Builder::new(ST7796, di)
         .display_size(320, 480)
         .color_order(ColorOrder::Bgr)
         .invert_colors(ColorInversion::Inverted)
@@ -135,7 +146,8 @@ async fn main(spawner: Spawner) -> ! {
     let controller = esp_radio::wifi::WifiController::new(p.WIFI, Default::default()).expect("wifi");
     let rng = esp_hal::rng::Rng::new();
     let stack = net::start(spawner, controller, (u64::from(rng.random()) << 32) | u64::from(rng.random()));
-    *web::FLASH.lock().await = Some(esp_storage::FlashStorage::new(p.FLASH));
+    // flash writes park the UI core cooperatively (web::with_ui_parked), so esp-storage must not stall it itself
+    *web::FLASH.lock().await = Some(unsafe { esp_storage::FlashStorage::new(p.FLASH).multicore_ignore() });
     *web::FRAME.lock().await = vec![0u16; (ui::MAX_DIM * ui::MAX_DIM) as usize];
     spawner.spawn(web::http_task(stack).unwrap());
     spawner.spawn(web::http_task(stack).unwrap());
@@ -144,8 +156,24 @@ async fn main(spawner: Spawner) -> ! {
     spawner.spawn(feed::stream_task(stack).unwrap());
     spawner.spawn(feed::snapshot_task(stack).unwrap());
 
+    spawner.spawn(net::mdns_task(stack).unwrap());
+    spawner.spawn(web::filter_save_task().unwrap());
+    let saved_filter = web::load_filter().await; // read on core 0, before the UI core runs
+
+    esp_rtos::start_second_core(p.CPU_CTRL, p.FROM_CPU_INTR1, UI_CORE_STACK.take(), move || {
+        let executor = UI_EXECUTOR.init(esp_rtos::embassy::Executor::new());
+        executor.run(|spawner| spawner.spawn(ui_task(display, bus, saved_filter).unwrap()));
+    });
+    loop {
+        Timer::after(Duration::from_secs(3600)).await;
+    }
+}
+
+#[embassy_executor::task]
+async fn ui_task(mut display: Display, bus: &'static Bus, saved_filter: Option<u16>) {
+    web::UI_RUNNING.store(true, core::sync::atomic::Ordering::Release);
     let mut app = ui::App::new(W, H);
-    if let Some(mask) = web::load_filter().await {
+    if let Some(mask) = saved_filter {
         app.filter = aiscore::filter::Filter(mask);
         info!("filter restored: {mask:#x}");
     }
@@ -222,7 +250,7 @@ async fn main(spawner: Spawner) -> ! {
         }
         if save_at.is_some_and(|t| t.elapsed() >= Duration::from_secs(2)) && !pressed {
             save_at = None;
-            web::save_filter(app.filter.0).await;
+            web::FILTER_SAVE.signal(app.filter.0); // written on core 0
         }
         if last_refresh.elapsed() >= Duration::from_secs(2) && !pressed {
             last_refresh = Instant::now();
@@ -233,6 +261,7 @@ async fn main(spawner: Spawner) -> ! {
             present(&mut app, &mut display).await;
             last_present = Instant::now();
         }
+        web::ui_park_point();
         Timer::after(Duration::from_millis(5)).await;
     }
 }

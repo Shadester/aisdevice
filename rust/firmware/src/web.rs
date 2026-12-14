@@ -16,6 +16,58 @@ const SECTOR: usize = 4096;
 /// The frame that is on the display (RGB565), shared with the UI for screenshots.
 pub static FRAME: Mutex<CriticalSectionRawMutex, Vec<u16>> = Mutex::new(Vec::new());
 pub static FLASH: Mutex<CriticalSectionRawMutex, Option<FlashStorage<'static>>> = Mutex::new(None);
+
+// ---- flash writes with two cores ----
+//
+// The UI core runs code from flash, so it must not run while flash is erased or written. esp-storage's auto-park stalls
+// the other core in hardware wherever it is; when that was inside a critical section (the I2C bus lock, taken every 5 ms),
+// the writing core then waited for that lock forever and the board hung. Instead the UI core parks itself at a safe
+// point: `ui_park_point` spins in RAM with interrupts off until the write is done. All flash writes happen on core 0.
+
+use core::sync::atomic::{AtomicBool, Ordering::{Acquire, Release}};
+static PARK_REQ: AtomicBool = AtomicBool::new(false);
+static PARK_ACK: AtomicBool = AtomicBool::new(false);
+pub static UI_RUNNING: AtomicBool = AtomicBool::new(false);
+
+/// Called by the UI loop on core 1 between frames.
+pub fn ui_park_point() {
+    if PARK_REQ.load(Acquire) {
+        park_in_ram();
+    }
+}
+
+#[esp_hal::ram]
+fn park_in_ram() {
+    // interrupts off on this core only (not the global critical section, which the other core needs)
+    let ps: u32;
+    unsafe { core::arch::asm!("rsil {0}, 15", out(reg) ps) };
+    PARK_ACK.store(true, Release);
+    while PARK_REQ.load(Acquire) {
+        core::hint::spin_loop();
+    }
+    PARK_ACK.store(false, Release);
+    unsafe { core::arch::asm!("wsr.ps {0}", "rsync", in(reg) ps) };
+}
+
+/// Run `f` (a flash erase/write) with the UI core parked. Core 0 only. Waits at most ~1 s for the UI to reach its park point
+/// (a frame takes ~150 ms).
+pub fn with_ui_parked<R>(f: impl FnOnce() -> R) -> R {
+    if !UI_RUNNING.load(Acquire) {
+        return f();
+    }
+    PARK_REQ.store(true, Release);
+    let t = embassy_time::Instant::now();
+    while !PARK_ACK.load(Acquire) {
+        if t.elapsed() > Duration::from_secs(1) {
+            warn!("ui core did not park, writing anyway");
+            break;
+        }
+        core::hint::spin_loop();
+    }
+    let r = f();
+    PARK_REQ.store(false, Release);
+    r
+}
 /// Debug commands for the UI: the main loop applies them. The HTTP side only queues them.
 pub enum Cmd {
     Select(u32),
@@ -147,11 +199,11 @@ async fn handle(sock: &mut TcpSocket<'_>, buf: &mut [u8]) -> Result<(), &'static
             let age = |t: u32| if t == 0 { -1 } else { now / 1_000_000 + 1 - t as i64 };
             let ships = crate::feed::SHIPS.lock().await.as_ref().map_or(0, |t| t.count(now));
             let json = alloc::format!(
-                "{{\"uptime_s\":{},\"ships\":{},\"ws_step\":{},\"ws_connects\":{},\"ws_events\":{},\"ws_last_s\":{},\"snap_step\":{},\"snap_ok\":{},\"snap_fail\":{},\"snap_vessels\":{},\"snap_last_s\":{},\"heap_free\":{},\"heap_internal_free\":{},\"wifi_attempts\":{},\"wifi_joined_s\":{},\"wifi_last_fail\":\"{}\",\"tls_ms\":{},\"tls_fail\":{}}}\n",
+                "{{\"uptime_s\":{},\"ships\":{},\"ws_step\":{},\"ws_connects\":{},\"ws_events\":{},\"ws_last_s\":{},\"snap_step\":{},\"snap_ok\":{},\"snap_fail\":{},\"snap_vessels\":{},\"snap_last_s\":{},\"heap_free\":{},\"heap_internal_free\":{},\"wifi_attempts\":{},\"wifi_joined_s\":{},\"ip_s\":{},\"wifi_last_fail\":\"{}\",\"tls_ms\":{},\"tls_fail\":{}}}\n",
                 now / 1_000_000, ships, WS_STEP.load(Relaxed), WS_CONNECTS.load(Relaxed), WS_EVENTS.load(Relaxed), age(WS_LAST_S.load(Relaxed)),
                 SNAP_STEP.load(Relaxed), SNAP_OK.load(Relaxed), SNAP_FAIL.load(Relaxed), SNAP_VESSELS.load(Relaxed), age(SNAP_LAST_S.load(Relaxed)),
                 esp_alloc::HEAP.free(), esp_alloc::HEAP.free_caps(esp_alloc::MemoryCapability::Internal.into()),
-                crate::net::stats::ATTEMPTS.load(Relaxed), crate::net::stats::JOINED_S.load(Relaxed),
+                crate::net::stats::ATTEMPTS.load(Relaxed), crate::net::stats::JOINED_S.load(Relaxed), crate::net::stats::IP_S.load(Relaxed),
                 crate::net::stats::LAST_FAIL.lock(|s| s.borrow().clone()),
                 TLS_MS.load(Relaxed), TLS_FAIL.load(Relaxed)
             );
@@ -260,7 +312,7 @@ async fn ota(sock: &mut TcpSocket<'_>, req: &Request, buf: &mut [u8]) -> Result<
         }
         info!("ota: {len} bytes -> {slot:?}");
         let erase_to = len.div_ceil(SECTOR) * SECTOR;
-        region.erase(0, erase_to as u32).map_err(|_| "erase")?;
+        with_ui_parked(|| region.erase(0, erase_to as u32)).map_err(|_| "erase")?;
         let mut block = vec![0xffu8; SECTOR];
         let mut fill = 0usize;
         let mut written = 0usize;
@@ -286,15 +338,15 @@ async fn ota(sock: &mut TcpSocket<'_>, req: &Request, buf: &mut [u8]) -> Result<
                     return respond(sock, "400 Bad Request", "text/plain", b"not an ESP image\n").await;
                 }
                 first = false;
-                region.write(written as u32, &block[..fill.div_ceil(4) * 4]).map_err(|_| "flash write")?;
+                with_ui_parked(|| region.write(written as u32, &block[..fill.div_ceil(4) * 4])).map_err(|_| "flash write")?;
                 written += fill;
                 fill = 0;
                 block.fill(0xff);
             }
         }
     }
-    updater.activate_next_partition().map_err(|_| "activate")?;
-    updater.set_current_ota_state(OtaImageState::New).map_err(|_| "ota state")?;
+    with_ui_parked(|| updater.activate_next_partition()).map_err(|_| "activate")?;
+    with_ui_parked(|| updater.set_current_ota_state(OtaImageState::New)).map_err(|_| "ota state")?;
     drop(updater);
     drop(guard);
     respond(sock, "200 OK", "text/plain", b"ok, rebooting\n").await?;
@@ -312,7 +364,7 @@ pub async fn mark_valid_task() {
     if let Some(flash) = guard.as_mut() {
         let mut table = [0u8; PARTITION_TABLE_MAX_LEN];
         if let Ok(mut updater) = OtaUpdater::new(flash, &mut table) {
-            match updater.set_current_ota_state(OtaImageState::Valid) {
+            match with_ui_parked(|| updater.set_current_ota_state(OtaImageState::Valid)) {
                 Ok(()) => info!("ota: image marked valid"),
                 Err(e) => warn!("ota: could not mark valid: {e:?}"),
             }
@@ -335,7 +387,18 @@ pub async fn load_filter() -> Option<u16> {
     (&b[..4] == b"FLT1" && mask == !check).then_some(mask)
 }
 
-pub async fn save_filter(mask: u16) {
+/// Filter masks to save, sent by the UI (core 1); `filter_save_task` on core 0 writes them.
+pub static FILTER_SAVE: embassy_sync::signal::Signal<CriticalSectionRawMutex, u16> = embassy_sync::signal::Signal::new();
+
+#[embassy_executor::task]
+pub async fn filter_save_task() {
+    loop {
+        let mask = FILTER_SAVE.wait().await;
+        save_filter(mask).await;
+    }
+}
+
+async fn save_filter(mask: u16) {
     use embedded_storage::Storage;
     let mut b = [0u8; 8];
     b[..4].copy_from_slice(b"FLT1");
@@ -343,7 +406,7 @@ pub async fn save_filter(mask: u16) {
     b[6..8].copy_from_slice(&(!mask).to_le_bytes());
     let mut guard = FLASH.lock().await;
     if let Some(flash) = guard.as_mut() {
-        match flash.write(SETTINGS_ADDR, &b) {
+        match with_ui_parked(|| flash.write(SETTINGS_ADDR, &b)) {
             Ok(()) => info!("filter saved: {mask:#x}"),
             Err(e) => warn!("filter save failed: {e:?}"),
         }
