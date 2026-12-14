@@ -282,7 +282,8 @@ async fn ota(sock: &mut TcpSocket<'_>, req: &Request, buf: &mut [u8]) -> Result<
     drop(guard);
     respond(sock, "200 OK", "text/plain", b"ok, rebooting\n").await?;
     info!("ota ok, rebooting");
-    Timer::after(Duration::from_millis(500)).await;
+    crate::net::LEAVE.signal(());
+    let _ = embassy_time::with_timeout(Duration::from_secs(3), crate::net::LEFT.wait()).await; // deauth reaches the AP first
     esp_hal::system::software_reset()
 }
 
@@ -298,6 +299,36 @@ pub async fn mark_valid_task() {
                 Ok(()) => info!("ota: image marked valid"),
                 Err(e) => warn!("ota: could not mark valid: {e:?}"),
             }
+        }
+    }
+}
+
+// ---- saved settings ----
+
+/// The ship filter survives reboots: 8 bytes in the (unused) `phy_init` partition at 0x11000: "FLT1", the mask, and its
+/// complement as a check. The C firmware never writes there either.
+const SETTINGS_ADDR: u32 = 0x11000;
+
+pub async fn load_filter() -> Option<u16> {
+    use embedded_storage::ReadStorage;
+    let mut guard = FLASH.lock().await;
+    let mut b = [0u8; 8];
+    guard.as_mut()?.read(SETTINGS_ADDR, &mut b).ok()?;
+    let (mask, check) = (u16::from_le_bytes([b[4], b[5]]), u16::from_le_bytes([b[6], b[7]]));
+    (&b[..4] == b"FLT1" && mask == !check).then_some(mask)
+}
+
+pub async fn save_filter(mask: u16) {
+    use embedded_storage::Storage;
+    let mut b = [0u8; 8];
+    b[..4].copy_from_slice(b"FLT1");
+    b[4..6].copy_from_slice(&mask.to_le_bytes());
+    b[6..8].copy_from_slice(&(!mask).to_le_bytes());
+    let mut guard = FLASH.lock().await;
+    if let Some(flash) = guard.as_mut() {
+        match flash.write(SETTINGS_ADDR, &b) {
+            Ok(()) => info!("filter saved: {mask:#x}"),
+            Err(e) => warn!("filter save failed: {e:?}"),
         }
     }
 }

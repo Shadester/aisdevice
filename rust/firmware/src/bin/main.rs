@@ -144,6 +144,11 @@ async fn main(spawner: Spawner) -> ! {
     spawner.spawn(feed::snapshot_task(stack).unwrap());
 
     let mut app = ui::App::new(W, H);
+    if let Some(mask) = web::load_filter().await {
+        app.filter = aiscore::filter::Filter(mask);
+        info!("filter restored: {mask:#x}");
+    }
+    let mut save_at: Option<Instant> = None;
     refresh_ships(&mut app).await;
     present(&mut app, &mut display).await;
 
@@ -211,7 +216,12 @@ async fn main(spawner: Spawner) -> ! {
         }
         if app.filter_changed {
             app.filter_changed = false;
+            save_at = Some(Instant::now()); // write to flash once the switching has settled
             refresh_ships(&mut app).await;
+        }
+        if save_at.is_some_and(|t| t.elapsed() >= Duration::from_secs(2)) && !pressed {
+            save_at = None;
+            web::save_filter(app.filter.0).await;
         }
         if last_refresh.elapsed() >= Duration::from_secs(2) && !pressed {
             last_refresh = Instant::now();

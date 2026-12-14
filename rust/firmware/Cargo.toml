@@ -77,6 +77,8 @@ esp-storage = { version = "0.10", features = ["esp32s3"] }
 heapless = "0.8"
 qrcodegen-no-heap = "1"
 libm = "0.2"
+embedded-storage = "0.3"
+embassy-futures = "0.1.2"
 
 
 # For fine tuning these settings, please refer to https://doc.rust-lang.org/cargo/reference/profiles.html

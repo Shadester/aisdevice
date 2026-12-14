@@ -26,7 +26,7 @@ Known gaps against the C firmware:
 
 - **TLS certificates are not verified** (`UnsecureProvider` in `embedded-tls`). The feed is public data, but a man in the middle could feed fake ships. TODO: verify against the ISRG roots.
 - Two TLS handshakes at once did not finish on the RAM budget, so the first snapshot runs before the websocket connects, and the 10-minute snapshot refresh may overlap with the open websocket (not yet observed to fail).
-- UI done and checked on screenshots: map, status line, ship card with QR code, ship list (drag to scroll, tap to centre), filter page with counts, debug endpoints (`/view`, `/select`, `/page`, `/filter`).
-- Not ported yet: pinch zoom, saving the filter across reboots, auto-rotation, the "+" and "-" glyphs are small (built-in 10x20 font).
-- Seen once: after an OTA reboot the board sat silent (no log, no network) until a manual reset. Not understood yet.
+- UI done and checked on the device: map, status line, ship card with QR code, ship list, filter page (saved across reboots in the unused `phy_init` partition), pinch zoom, auto-rotation (all four holds, touch included), debug endpoints (`/view`, `/select`, `/page`, `/filter`).
+- Wi-Fi: an OTA reboot first leaves the access point cleanly (`net::LEAVE`); without it the AP often refused the next join for minutes.
+- The "+" and "-" glyphs are small (built-in 10x20 font).
 - esp-println output is lost when nothing reads the USB port early; read logs with `cat <port>` after a reset.
