@@ -131,6 +131,15 @@ fn button<D: DrawTarget<Color = Rgb565>>(d: &mut D, x: i32, y: i32, w: i32, h: i
     let _ = RoundedRectangle::with_equal_corners(Rectangle::new(Point::new(x, y), Size::new(w as u32, h as u32)), Size::new(6, 6))
         .into_styled(PrimitiveStyle::with_fill(rgb(0x2196F3)))
         .draw(d);
+    if label == "+" || label == "-" {
+        // the built-in font's + and - are tiny: draw bars instead
+        let (cx, cy) = (x + w / 2, y + h / 2);
+        fill(d, cx - 10, cy - 2, 20, 4, Rgb565::WHITE);
+        if label == "+" {
+            fill(d, cx - 2, cy - 10, 4, 20, Rgb565::WHITE);
+        }
+        return;
+    }
     let style = MonoTextStyle::new(&FONT_10X20, Rgb565::WHITE);
     text(d, label, x + (w - label.len() as i32 * 10) / 2, y + (h - 20) / 2, &style);
 }

@@ -7,3 +7,4 @@ main/secrets.h
 screenshot.png
 screenshot.png.bmp
 __pycache__/
+.serena/
