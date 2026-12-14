@@ -82,3 +82,10 @@ codegen-units = 1     # LLVM can perform better optimizations using a single thr
 debug         = 2     # prefer slower builds but better debugging experience
 lto           = 'fat'
 opt-level     = 's'
+
+[[bin]]
+name = "blink"
+path = "./src/bin/blink.rs"
+
+[patch.crates-io]
+xtensa-lx-rt = { path = "../vendor/xtensa-lx-rt" }
