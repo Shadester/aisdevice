@@ -167,3 +167,93 @@ fn ship_markers() {
     assert!(right > 0 && left > 0 && east[20 * 40 + 26] == 1, "tip east of centre");
     arrow(&mut px, 40, 40, -50, -50, 30.0, 1); // fully off screen: no panic
 }
+
+#[test]
+fn ship_table() {
+    use aiscore::ships::*;
+    let mut t = ShipTable::new();
+    let now = 1_000_000_000i64;
+    let pos = |lat: f32, lon: f32, sog: f32, cog: f32, name| Position { lat, lon, sog, cog, name };
+    t.upsert(1, &pos(37.8, -122.4, 5.0, 90.0, Some("ALCATRAZ  @@")), 0, now).unwrap();
+    assert_eq!(t.count(now), 1);
+    assert_eq!(t.iter_fresh(now).next().unwrap().name.as_str(), "ALCATRAZ");
+    // unavailable markers are ignored, the old values stay
+    t.upsert(1, &pos(91.0, 181.0, 102.3, 360.0, None), 0, now).unwrap();
+    let s = t.iter_fresh(now).next().unwrap();
+    assert_eq!((s.lat, s.lon, s.sog, s.cog), (37.8, -122.4, 5.0, 90.0));
+    // NAN fields are ignored too
+    t.upsert(1, &pos(f32::NAN, f32::NAN, f32::NAN, f32::NAN, None), 0, now).unwrap();
+    assert_eq!(t.iter_fresh(now).next().unwrap().lat, 37.8);
+    // a ship without a position is counted but not listed
+    t.upsert(2, &pos(f32::NAN, f32::NAN, 0.0, 0.0, None), 0, now).unwrap();
+    assert_eq!((t.count(now), t.iter_fresh(now).count()), (2, 1));
+    // aging: snapshot data counts as heard 5 min ago, so it expires 5 min earlier; fresh data does not get older
+    t.upsert(3, &pos(37.7, -122.3, 1.0, 1.0, None), STALE_US / 2, now).unwrap();
+    assert_eq!(t.count(now + STALE_US / 2 + 10), 2);
+    t.upsert(3, &pos(37.7, -122.3, 1.0, 1.0, None), STALE_US, now).unwrap();
+    assert_eq!(t.count(now + STALE_US / 2), 3, "an older report never makes a ship look older");
+    assert_eq!(t.count(now + STALE_US + 10), 0);
+    // a full table drops newcomers but recycles stale slots
+    let mut t = ShipTable::new();
+    for m in 1..=MAX_SHIPS as u32 {
+        assert!(t.upsert(m, &pos(1.0, 1.0, 0.0, 0.0, None), 0, now).is_some());
+    }
+    assert!(t.upsert(9999, &pos(1.0, 1.0, 0.0, 0.0, None), 0, now).is_none());
+    assert!(t.upsert(9999, &pos(1.0, 1.0, 0.0, 0.0, None), 0, now + STALE_US + 1).is_some());
+}
+
+#[test]
+fn feed_events() {
+    use aiscore::feed::*;
+    use aiscore::ships::*;
+    let mut t = ShipTable::new();
+    let now = 5_000_000_000i64;
+    let lines: Vec<&str> = include_str!("fixtures/events.jsonl").lines().collect();
+    assert_eq!(handle_event(&mut t, lines[0], now), Handled::Other); // welcome
+    assert_eq!(handle_event(&mut t, lines[1], now), Handled::Updated(367369720)); // class A position + nmea array
+    assert_eq!(handle_event(&mut t, lines[2], now), Handled::Updated(338176616));
+    assert_eq!(handle_event(&mut t, lines[3], now), Handled::Updated(368052650));
+    assert_eq!(handle_event(&mut t, lines[4], now), Handled::Updated(368088590));
+    assert_eq!(handle_event(&mut t, "{not json", now), Handled::Bad);
+    let by = |m: u32| t.iter_fresh(now).find(|s| s.mmsi == m).cloned().unwrap();
+    let a = by(367369720);
+    assert!((a.lat - 37.925248).abs() < 1e-4 && (a.sog - 0.4).abs() < 1e-6 && (a.cog - 212.3).abs() < 1e-4);
+    assert_eq!((a.heading, a.nav), (304, 0));
+    let b = by(338176616);
+    assert_eq!(b.heading, 0, "511 = unavailable");
+    let c = by(368052650); // class B static: name from ReportA, type and size from ReportB
+    assert_eq!((c.name.as_str(), c.ship_type, c.length, c.beam, c.callsign.as_str()), ("MAVERICK", 37, 12, 4, "WDK1"));
+    let d = by(368088590); // class A static
+    assert_eq!((d.name.as_str(), d.ship_type, d.length, d.beam, d.imo, d.nav), ("VELA", 60, 44, 12, 9792773, 5));
+    assert_eq!((d.dest.as_str(), d.draught), ("US^0V0P>0V8H", 4.5));
+}
+
+#[test]
+fn feed_snapshot() {
+    use aiscore::feed::*;
+    use aiscore::ships::*;
+    let mut t = ShipTable::new();
+    let now = 9_000_000_000i64;
+    let json = include_str!("fixtures/snapshot.json");
+    assert_eq!(load_snapshot(&mut t, json, STALE_US / 2, now), 6);
+    assert_eq!(t.count(now), 6);
+    assert_eq!(t.count(now + STALE_US / 2 + 1), 0, "snapshot ships count as heard 5 minutes ago");
+    let first = t.iter_fresh(now).find(|s| s.mmsi == 367740790).unwrap();
+    assert_eq!((first.name.as_str(), first.ship_type, first.length, first.beam, first.imo), ("JAKE SHEARER", 80, 153, 23, 9792773));
+    assert_eq!((first.flag.as_str(), first.eta.as_str(), first.dest.as_str(), first.heading), ("US", "12-14 18:00", "L.A. 149", 251));
+    assert!((first.lat - 37.775047).abs() < 1e-4 && (first.lon + 122.607975).abs() < 1e-4);
+    assert_eq!(load_snapshot(&mut t, "garbage", 0, now), 0);
+}
+
+/// Full live snapshot, only when a copy sits in /tmp/snap.json (curl the /v1/vessels URL there): `cargo test -- --ignored`.
+#[test]
+#[ignore]
+fn feed_snapshot_full() {
+    use aiscore::feed::*;
+    use aiscore::ships::*;
+    let json = std::fs::read_to_string("/tmp/snap.json").unwrap();
+    let want = json.matches("\"type\":\"Feature\"").count() + json.matches("\"type\": \"Feature\"").count();
+    let mut t = ShipTable::new();
+    let n = load_snapshot(&mut t, &json, 0, 1_000_000);
+    assert_eq!(n, want.min(MAX_SHIPS));
+}
