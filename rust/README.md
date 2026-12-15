@@ -19,7 +19,7 @@ Logs: `cat <port>` (do not use `espflash monitor`: reconnecting resets the chip)
 
 ## Status
 
-Feature complete against the C firmware. Speed on the device (`GET /status`): a frame takes about 55 ms (draw 24 ms, send 31 ms: 80 MHz SPI with double-buffered DMA, so sending overlaps conversion). The first ships show about 26 s after reset (the REST snapshot comes before the websocket), slower than the C firmware.
+Feature complete against the C firmware. Speed on the device (`GET /status`): a redraw takes about 56 ms (draw 24 ms, send 32 ms: 80 MHz SPI with double-buffered DMA, so sending overlaps conversion), the coastline re-renders in 37 ms, the first ships show about 12 s after reset (the websocket and the REST snapshot start in parallel), and an OTA upload takes 33 s. The full comparison with the C firmware is in the top-level README.
 
 Done: `aiscore` (view, rasterizer, ship text, filter, ship table, feed parsing), board bring-up, map on screen with pan and zoom, Wi-Fi (reconnect with backoff), TLS 1.3, REST snapshot and websocket feed: live ships on the map.
 

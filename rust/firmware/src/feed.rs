@@ -4,7 +4,7 @@ use alloc::{string::String, vec::Vec};
 
 use aiscore::{feed as parse, region::FEED, ships::ShipTable};
 use embassy_net::{dns::DnsQueryType, tcp::TcpSocket, Stack};
-use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, mutex::Mutex, signal::Signal};
+use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, mutex::Mutex};
 use embassy_time::{Duration, Instant, Timer};
 use embedded_io_async::Write;
 use embedded_tls::{webpki::CertVerifier, Aes128GcmSha256, Certificate, InsecureIgnoreDates, TlsConfig, TlsConnection, TlsContext};
@@ -18,7 +18,6 @@ pub const HOST: &str = "ais.openwaters.io";
 pub static SHIPS: Mutex<CriticalSectionRawMutex, Option<ShipTable>> = Mutex::new(None);
 
 /// Set once the first snapshot attempt is over: two TLS handshakes at the same time did not finish on this RAM budget.
-static FIRST_SNAPSHOT_DONE: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
 use core::sync::atomic::Ordering::Relaxed;
 
@@ -61,7 +60,6 @@ pub async fn snapshot_task(stack: Stack<'static>) {
                 Duration::from_secs(20)
             }
         };
-        FIRST_SNAPSHOT_DONE.signal(());
         info!("heap: {} bytes free, {} used", esp_alloc::HEAP.free(), esp_alloc::HEAP.used());
         stats::SNAP_STEP.store(3, Relaxed); // sleeping
         Timer::after(wait).await;
@@ -100,7 +98,6 @@ async fn fetch_snapshot(stack: Stack<'static>, body: &mut Vec<u8>) -> Result<(),
 #[embassy_executor::task]
 pub async fn stream_task(stack: Stack<'static>) {
     stack.wait_config_up().await;
-    FIRST_SNAPSHOT_DONE.wait().await;
     let mut failures = 0u32;
     loop {
         let started = Instant::now();
