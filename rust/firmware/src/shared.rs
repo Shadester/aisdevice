@@ -21,6 +21,8 @@ pub enum Cmd {
     View(f32, f32, f32),
     /// None = the moving-only switch
     Filter(Option<usize>, bool),
+    /// Some(0..3) = hold that rotation (the accelerometer is ignored), None = back to the accelerometer
+    Rotate(Option<u8>),
 }
 pub static CMDS: Channel<CriticalSectionRawMutex, Cmd, 4> = Channel::new();
 

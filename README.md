@@ -4,17 +4,20 @@ A pocket-sized live ship map for the **Waveshare ESP32-S3-Touch-LCD-3.5-C**. It 
 
 Two firmwares for the same board, same features: [`esp-idf/`](esp-idf) (C, ESP-IDF 5.5 and LVGL 9.6) and [`rust/`](rust) (bare-metal Rust, no ESP-IDF; see [The Rust version](#the-rust-version)). No phone, PC or cloud account is needed after setup, only Wi-Fi.
 
+Rust firmware (top) and ESP-IDF firmware (bottom). Ships are colored by type.
+
 | Overview | Tap a ship | Zoomed in |
 |:---:|:---:|:---:|
-| ![Bay overview](docs/landscape-map.png) | ![Ship card with QR code](docs/landscape-card.png) | ![Zoomed to the San Francisco waterfront](docs/landscape-zoom.png) |
+| ![Bay overview, Rust](docs/rust/landscape-map.png) | ![Ship card with QR code, Rust](docs/rust/landscape-card.png) | ![Zoomed to the San Francisco waterfront, Rust](docs/rust/landscape-zoom.png) |
+| ![Bay overview, ESP-IDF](docs/esp-idf/landscape-map.png) | ![Ship card with QR code, ESP-IDF](docs/esp-idf/landscape-card.png) | ![Zoomed to the San Francisco waterfront, ESP-IDF](docs/esp-idf/landscape-zoom.png) |
 
-Show only the ships you care about, here cargo ships. The filter page, the map and the ship list all follow it, and it works in portrait as well as landscape:
+Show only the ships you care about, here cargo ships. The filter page, the map and the ship list all follow it, and it works in portrait as well as landscape (Rust, portrait; the ESP-IDF screenshots are in the gallery):
 
 | Filter | Map | List |
 |:---:|:---:|:---:|
-| ![Filter page with only cargo ships switched on](docs/portrait-filter-cargo.png) | ![Map showing 14 of 258 ships](docs/portrait-map-cargo.png) | ![Ship list with the 14 cargo ships](docs/portrait-list-cargo.png) |
+| ![Filter page with only cargo ships switched on](docs/rust/portrait-filter-cargo.png) | ![Map with only cargo ships](docs/rust/portrait-map-cargo.png) | ![Ship list with the cargo ships](docs/rust/portrait-list-cargo.png) |
 
-*Screenshots are taken from the running device with `tools/screenshot.sh`. [More screenshots](docs/screenshots.md).*
+*Screenshots are taken from the running devices with `tools/screenshot.sh`. [More screenshots, both firmwares](docs/screenshots.md).*
 
 ## Features
 

@@ -7,6 +7,7 @@
 #include "esp_lvgl_port.h"
 #include "filter.h"
 #include "map.h"
+#include "orient.h"
 #include "web_internal.h"
 
 // Debug: GET /select?mmsi=N shows that ship's card, so a screenshot can verify the layout without touching the screen.
@@ -34,6 +35,19 @@ static esp_err_t view_get(httpd_req_t *r)
     lvgl_port_unlock();
     httpd_resp_set_type(r, "application/json");
     return httpd_resp_sendstr(r, buf);
+}
+
+// Debug: GET /rotate?rot=0|1|2|3|auto holds a rotation (screenshots in both orientations without turning the board).
+static esp_err_t rotate_get(httpd_req_t *r)
+{
+    if (!web_authed(r)) return ESP_FAIL;
+    char q[40], v[8];
+    if (httpd_req_get_url_query_str(r, q, sizeof(q)) != ESP_OK || httpd_query_key_value(q, "rot", v, sizeof(v)) != ESP_OK)
+        return httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, "need ?rot=0|1|2|3|auto");
+    if (!strcmp(v, "auto")) orient_force(-1);
+    else if (v[0] >= '0' && v[0] <= '3' && !v[1]) orient_force(v[0] - '0');
+    else return httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, "need ?rot=0|1|2|3|auto");
+    return httpd_resp_sendstr(r, "ok\n");
 }
 
 // Debug: GET /page?name=filter|list|map, GET /filter (current mask) and GET /filter?cat=N&on=0|1 (cat=moving for the moving-only switch).
@@ -74,6 +88,7 @@ void web_debug_register(httpd_handle_t srv)
         {.uri = "/view", .method = HTTP_GET, .handler = view_get},
         {.uri = "/page", .method = HTTP_GET, .handler = page_get},
         {.uri = "/filter", .method = HTTP_GET, .handler = filter_get},
+        {.uri = "/rotate", .method = HTTP_GET, .handler = rotate_get},
     };
     for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) httpd_register_uri_handler(srv, &uris[i]);
 }

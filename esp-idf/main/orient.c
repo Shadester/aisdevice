@@ -13,6 +13,7 @@ static const char *TAG = "orient";
 
 static lv_display_t *disp;
 static i2c_master_dev_handle_t imu;
+static volatile bool forced;  // debug: GET /rotate holds a rotation and the accelerometer is ignored
 
 // QMI8658: reg 0 WHO_AM_I (0x05), 0x02 CTRL1, 0x03 CTRL2 accel, 0x08 CTRL7 enable, 0x35.. accel XYZ int16 LE.
 static esp_err_t imu_wr(uint8_t reg, uint8_t v)
@@ -67,7 +68,7 @@ static void orient_task(void *arg)
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(100));
         float x, y, z;
-        if (!imu_read(&x, &y, &z)) continue;
+        if (forced || !imu_read(&x, &y, &z)) continue;
         fx += 0.3f * (x - fx);  // low-pass
         fy += 0.3f * (y - fy);
         lv_display_rotation_t cur = lv_display_get_rotation(disp), want = pick(fx, fy, cur);
@@ -92,4 +93,14 @@ void orient_start(lv_display_t *d, i2c_master_bus_handle_t bus)
 {
     disp = d;
     xTaskCreate(orient_task, "orient", 4096, bus, 3, NULL);
+}
+
+void orient_force(int rot)
+{
+    forced = rot >= 0;
+    if (!forced) return;
+    lvgl_port_lock(0);
+    lv_display_set_rotation(disp, (lv_display_rotation_t)rot);
+    map_relayout();
+    lvgl_port_unlock();
 }

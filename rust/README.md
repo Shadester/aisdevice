@@ -34,7 +34,7 @@ tools/view.sh <device-ip>                    # current map view as JSON
 curl -H "X-Token: <OTA_TOKEN>" http://<device-ip>/status   # health: uptime, ships, memory, timings
 ```
 
-All endpoints need the `OTA_TOKEN` from `secrets.h` in an `X-Token` header (the scripts add it); plain HTTP on a trusted network. A new image that does not run for 15 s is rolled back by the bootloader. Debug endpoints are the same as the C firmware's (`/view`, `/select`, `/page`, `/filter`) plus `/status`.
+All endpoints need the `OTA_TOKEN` from `secrets.h` in an `X-Token` header (the scripts add it); plain HTTP on a trusted network. A new image that does not run for 15 s is rolled back by the bootloader. Debug endpoints are the same as the C firmware's (`/view`, `/select`, `/page`, `/filter`, `/rotate?rot=0|1|2|3|auto` to hold a rotation for screenshots) plus `/status`.
 
 Logs: `cat <port>` (do not use `espflash monitor`: reconnecting resets the chip).
 

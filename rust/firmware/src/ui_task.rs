@@ -45,8 +45,9 @@ pub fn ui_loop(mut display: Display, bus: &'static Bus, saved_filter: Option<u16
     info!("imu: {}", if has_imu { "ok" } else { "not found, rotation disabled" });
     let (mut fx, mut fy, mut cand, mut stable) = (0.0f32, 0.0f32, 0u8, 0u32);
     let mut last_imu = Instant::now();
+    let mut forced = false; // debug: GET /rotate holds a rotation
     loop {
-        if has_imu && last_imu.elapsed() >= Duration::from_millis(100) {
+        if has_imu && !forced && last_imu.elapsed() >= Duration::from_millis(100) {
             last_imu = Instant::now();
             if let Some((x, y)) = imu_read(&mut imu) {
                 fx += 0.3 * (x - fx); // low-pass
@@ -60,11 +61,7 @@ pub fn ui_loop(mut display: Display, bus: &'static Bus, saved_filter: Option<u16
                     if stable >= 8 && !pressed {
                         // ~0.8 s steady before rotating
                         stable = 0;
-                        let _ = display.set_orientation(orientation(want));
-                        app.set_rotation(want);
-                        shared::DIMS.store((app.w as u32) << 16 | app.h as u32, core::sync::atomic::Ordering::Relaxed);
-                        info!("rotation -> {want}");
-                        refresh_ships(&mut app);
+                        rotate(&mut display, &mut app, want);
                     }
                 }
             }
@@ -95,6 +92,12 @@ pub fn ui_loop(mut display: Display, bus: &'static Bus, saved_filter: Option<u16
                 shared::Cmd::Page(p) => app.debug_page(p),
                 shared::Cmd::View(lat, lon, zf) => app.debug_view(lat, lon, zf),
                 shared::Cmd::Filter(c, on) => app.debug_filter(c, on),
+                shared::Cmd::Rotate(r) => {
+                    forced = r.is_some();
+                    if let Some(r) = r.filter(|&r| r != app.rot) {
+                        rotate(&mut display, &mut app, r);
+                    }
+                }
             }
         }
         if app.filter_changed {
@@ -155,6 +158,15 @@ fn touch_to_ui(rot: u8, x: i32, y: i32) -> (i32, i32) {
     }
 }
 
+
+/// Turn the panel and the UI to rotation `r` (0..3).
+fn rotate(display: &mut Display, app: &mut ui::App, r: u8) {
+    let _ = display.set_orientation(orientation(r));
+    app.set_rotation(r);
+    shared::DIMS.store((app.w as u32) << 16 | app.h as u32, core::sync::atomic::Ordering::Relaxed);
+    info!("rotation -> {r}");
+    refresh_ships(app);
+}
 
 fn refresh_ships(app: &mut ui::App) {
     let guard = lock(&feed::SHIPS);

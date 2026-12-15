@@ -33,7 +33,7 @@ idf.py build && tools/ota.sh <device-ip>     # uploads build/aisdevice.bin and r
 ../tools/view.sh <device-ip>                 # current map view as JSON
 ```
 
-All endpoints require the `OTA_TOKEN` from `main/secrets.h` in an `X-Token` header (the scripts add it). It is plain HTTP with a shared token, meant for a trusted home network, not the open internet. A new image that crashes on boot is rolled back automatically to the previous one; it is marked good after running for 15 seconds. Debug endpoints: `/view[?lat=&lon=&zf=]`, `/select?mmsi=N`, `/page?name=map|list|filter`, `/filter[?cat=N|moving&on=0|1]`.
+All endpoints require the `OTA_TOKEN` from `main/secrets.h` in an `X-Token` header (the scripts add it). It is plain HTTP with a shared token, meant for a trusted home network, not the open internet. A new image that crashes on boot is rolled back automatically to the previous one; it is marked good after running for 15 seconds. Debug endpoints: `/view[?lat=&lon=&zf=]`, `/select?mmsi=N`, `/page?name=map|list|filter`, `/filter[?cat=N|moving&on=0|1]`, `/rotate?rot=0|1|2|3|auto` (holds a rotation, for screenshots without turning the board).
 
 ## Another area
 

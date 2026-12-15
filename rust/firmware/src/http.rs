@@ -141,6 +141,16 @@ async fn handle(sock: &mut TcpSocket<'_>, buf: &mut [u8]) -> Result<(), &'static
             crate::shared::send(Cmd::Page(page)).await;
             respond(sock, "200 OK", "text/plain", b"ok\n").await
         }
+        ("GET", "/rotate") => {
+            let r = match q_str(query(&req.path), "rot") {
+                Some("auto") => None,
+                Some(v) if matches!(v, "0" | "1" | "2" | "3") => Some(v.parse::<u8>().unwrap_or(0)),
+                _ => return respond(sock, "400 Bad Request", "text/plain", b"need ?rot=0|1|2|3|auto\n").await,
+            };
+            crate::shared::send(Cmd::Rotate(r)).await;
+            Timer::after(Duration::from_millis(400)).await;
+            respond(sock, "200 OK", "text/plain", b"ok\n").await
+        }
         ("GET", "/filter") => {
             let q = query(&req.path);
             if let (Some(cat), Some(on)) = (q_str(q, "cat"), q_str(q, "on")) {
