@@ -53,9 +53,9 @@ class CoastPipeline(unittest.TestCase):
 
 class RegionTool(unittest.TestCase):
     def test_box_is_centred_and_sized_in_km(self):
-        s, w, n, e = region.box_around(57.7, 11.97, 28)
-        self.assertAlmostEqual((s + n) / 2, 57.7, places=2)
-        self.assertAlmostEqual((w + e) / 2, 11.97, places=2)
+        s, w, n, e = region.box_around(51.95, 4.10, 28)
+        self.assertAlmostEqual((s + n) / 2, 51.95, places=2)
+        self.assertAlmostEqual((w + e) / 2, 4.10, places=2)
         self.assertAlmostEqual((n - s) * region.KM_PER_DEG / 2, 28, delta=0.2)
         self.assertGreater(e - w, n - s)  # longitude degrees are shorter than latitude degrees away from the equator
 

@@ -100,7 +100,7 @@ Turn the board to rotate the screen. The default view resets on every rotation.
 One command sets up everything that is specific to a place, for both firmwares: the coastline polygons and the area settings (AIS feed box, longitude squeeze, default views). It writes `esp-idf/main/{coast.c,coast.h,region.h}` and `rust/core/src/{coast.rs,region.rs}`.
 
 ```sh
-python3 tools/region.py "Gothenburg, Sweden"
+python3 tools/region.py "Rotterdam, Netherlands"
 # then rebuild and update the firmware you use: esp-idf/ (idf.py build && tools/ota.sh <ip>) or rust/ (rust/ota.sh <ip>)
 ```
 
@@ -122,7 +122,7 @@ It looks the place up on OpenStreetMap, downloads the coastline from Overpass, b
 - The area needs some coastline in it: land is drawn against sea. Inland areas are not supported.
 - Bigger boxes and ragged coasts cost flash and redraw time. The Bay at 1.3 x 1.1 degrees is about 7,500 points (60 KB). The script prints the size; if it is far above that, use a smaller `--radius` or a larger `--tolerance`.
 - AIS coverage comes from the [Open Waters](https://openwaters.io/api/ais/) feed. If the ship count is 0 the area probably has no receivers in range. Anonymous use also has limits, so a very large feed box may be rejected.
-- **Natural Earth fallback.** If Overpass is down, `auto` uses the public-domain [Natural Earth](https://www.naturalearthdata.com/) 1:10 million coastline (one 10 MB download from GitHub, no server limits). It is coarse, accurate to roughly 1 km: the Bay and Gothenburg's coast are recognisable, but small islands and harbours are missing (Gothenburg's archipelago collapses to one polygon). You can ask for it with `--source natural-earth`.
+- **Natural Earth fallback.** If Overpass is down, `auto` uses the public-domain [Natural Earth](https://www.naturalearthdata.com/) 1:10 million coastline (one 10 MB download from GitHub, no server limits). It is coarse, accurate to roughly 1 km: the Bay's coast is recognisable, but small islands and harbours are missing (an archipelago collapses to one polygon). You can ask for it with `--source natural-earth`.
 - **If no Overpass server answers** (they are public and often busy, and they ban anonymous tools such as plain `curl`; the script identifies itself and retries), it prints the query. Run it at https://overpass-turbo.eu (settings, pick another server), choose *Export > GeoJSON > download*, then run `python3 tools/region.py --geojson export.geojson --bbox S W N E` with the same box you queried.
 - The self-test samples the coastline and checks that land is on the correct side. It refuses to write the data if the polygons come out flipped or the box was wrong.
 - The default views are centred on the feed box. To tune them, pan and zoom on the device, run `tools/view.sh <device-ip>`, and put the numbers into `PORTRAIT_*` / `LANDSCAPE_*` in `esp-idf/main/region.h` and `rust/core/src/region.rs` (`scale` = fit x 2^zf, see the comments there). The golden render hashes in the tests belong to the San Francisco data; for another area they are skipped.

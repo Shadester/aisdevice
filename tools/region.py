@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Set up the map for any area with one command (Python 3 standard library only).
 
-    tools/region.py "Gothenburg, Sweden"                 # look the place up, download the coastline, write the files
-    tools/region.py --center 57.70 11.97 --radius 50      # same with explicit coordinates
+    tools/region.py "Rotterdam, Netherlands"                 # look the place up, download the coastline, write the files
+    tools/region.py --center 51.95 4.10 --radius 50      # same with explicit coordinates
     tools/region.py --dry-run "Oslo"                      # show the boxes and how many ships the feed has there
 
 It writes, for both firmwares, esp-idf/main/coast.c, coast.h (land polygons) and region.h, and rust/core/src/coast.rs and region.rs (AIS feed box, longitude squeeze, default
