@@ -35,6 +35,7 @@ esp_bootloader_esp_idf::esp_app_desc!();
 #[macro_use]
 mod tls;
 mod board;
+mod dmaspi;
 mod feed;
 mod flash;
 mod http;
@@ -72,7 +73,7 @@ async fn main(spawner: Spawner) -> ! {
     let i2c = I2c::new(p.I2C0, I2cConfig::default().with_frequency(Rate::from_khz(400))).unwrap().with_sda(p.GPIO8).with_scl(p.GPIO7);
     let bus: &'static Bus = I2C_BUS.init(critical_section::Mutex::new(RefCell::new(i2c)));
     board::lcd_reset(&mut CriticalSectionDevice::new(bus));
-    let display = board::init_display(p.SPI2, p.GPIO5, p.GPIO1, p.GPIO2, p.GPIO3);
+    let display = board::init_display(p.SPI2, p.GPIO5, p.GPIO1, p.GPIO2, p.GPIO3, p.DMA_CH0);
     let _backlight = Output::new(p.GPIO6, Level::High, OutputConfig::default()); // on/off only
     info!("display up");
 

@@ -3,22 +3,23 @@
 use core::cell::RefCell;
 
 use embedded_graphics::pixelcolor::Rgb565;
-use embedded_hal_bus::spi::{ExclusiveDevice, NoDelay};
 use esp_hal::{
     delay::Delay,
     gpio::{Level, Output, OutputConfig},
     i2c::master::I2c,
+    dma_tx_buffer,
     spi::{master::{Config as SpiConfig, Spi}, Mode},
     time::Rate,
     Blocking,
 };
 use mipidsi::{
-    interface::SpiInterface,
     models::ST7796,
     options::{ColorInversion, ColorOrder, Orientation},
     Builder,
 };
 use static_cell::StaticCell;
+
+use crate::dmaspi::DmaSpiInterface;
 
 const TCA_ADDR: u8 = 0x20;
 const TCA_LCD_RST_BIT: u8 = 1; // expander pin 1 (LCD Wizard claims 0; Waveshare demo uses 1)
@@ -26,25 +27,25 @@ const TOUCH_ADDR: u8 = 0x38;
 
 pub type Bus = critical_section::Mutex<RefCell<I2c<'static, Blocking>>>;
 pub static I2C_BUS: StaticCell<Bus> = StaticCell::new();
-static DI_BUF: StaticCell<[u8; 4096]> = StaticCell::new();
 
 pub type Display = mipidsi::Display<
-    SpiInterface<'static, ExclusiveDevice<Spi<'static, Blocking>, NoCs, NoDelay>, Output<'static>>,
+    DmaSpiInterface,
     ST7796,
     mipidsi::NoResetPin,
 >;
 
 /// Bring up the panel (after `lcd_reset`): 80 MHz SPI, BGR, inverted colours, mirrored in x at rotation 0.
 pub fn init_display(spi2: esp_hal::peripherals::SPI2<'static>, sck: esp_hal::peripherals::GPIO5<'static>, mosi: esp_hal::peripherals::GPIO1<'static>,
-                    miso: esp_hal::peripherals::GPIO2<'static>, dc: esp_hal::peripherals::GPIO3<'static>) -> Display {
+                    miso: esp_hal::peripherals::GPIO2<'static>, dc: esp_hal::peripherals::GPIO3<'static>, dma: esp_hal::peripherals::DMA_CH0<'static>) -> Display {
     let spi = Spi::new(spi2, SpiConfig::default().with_frequency(Rate::from_mhz(80)).with_mode(Mode::_0))
         .unwrap()
         .with_sck(sck)
         .with_mosi(mosi)
-        .with_miso(miso);
+        .with_miso(miso)
+        .with_dma(dma);
     let dc = Output::new(dc, Level::Low, OutputConfig::default());
-    let spi_dev = ExclusiveDevice::new_no_delay(spi, NoCs).unwrap();
-    let di = SpiInterface::new(spi_dev, dc, DI_BUF.init([0; 4096]));
+    // two 4000-byte chunks in internal RAM (DMA cannot read PSRAM through the descriptors we use here)
+    let di = DmaSpiInterface::new(spi, dma_tx_buffer!(4000).unwrap(), dma_tx_buffer!(4000).unwrap(), dc);
     Builder::new(ST7796, di)
         .display_size(320, 480)
         .color_order(ColorOrder::Bgr)
@@ -127,19 +128,5 @@ where
 {
     fn blit(&mut self, w: u16, h: u16, pixels: impl Iterator<Item = Rgb565>) {
         let _ = self.set_pixels(0, 0, w - 1, h - 1, pixels);
-    }
-}
-
-/// The display has no chip-select pin: a SpiDevice that never selects anything.
-pub struct NoCs;
-impl embedded_hal::digital::ErrorType for NoCs {
-    type Error = core::convert::Infallible;
-}
-impl embedded_hal::digital::OutputPin for NoCs {
-    fn set_low(&mut self) -> Result<(), Self::Error> {
-        Ok(())
-    }
-    fn set_high(&mut self) -> Result<(), Self::Error> {
-        Ok(())
     }
 }
