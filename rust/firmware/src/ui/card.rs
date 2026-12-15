@@ -68,25 +68,21 @@ impl App {
         let n = qr.as_ref().map_or(0, |q| q.size());
         let scale = if n > 0 { qr_px / n } else { 0 };
         let card_w = pad + text_w + 8 + qr_px + 8 + pad;
-        // the name comes first and wraps within the text column like in the C card; details follow; the QR sits on the right
-        let name: &str = if s.name.is_empty() { "(no name yet)" } else { &s.name };
-        let (name1, name2) = cv.wrap2(Weight::Regular, 14, name, text_w);
-        let name_lines = if name2.is_empty() { 1 } else { 2 };
-        let body_h = ((lines.len() as i32 + name_lines) * lh).max(qr_px + 8);
-        let card_h = pad + body_h + pad;
+        // the name is a one-line header over the full width; the details (left) and the QR (right, 4 px white border) sit below it
+        let body_h = (lines.len() as i32 * lh).max(qr_px + 8);
+        let card_h = pad + lh + body_h + pad;
         let (x0, y0) = (4, self.h - card_h - 4);
         cv.rrect(x0, y0, card_w, card_h, 10.0, WHITE);
-        cv.text(x0 + pad, y0 + pad, Weight::Regular, 14, BLACK, &name1);
-        if !name2.is_empty() {
-            cv.text(x0 + pad, y0 + pad + lh, Weight::Regular, 14, BLACK, &name2);
-        }
-        let body_y = y0 + pad + name_lines * lh;
+        let name: &str = if s.name.is_empty() { "(no name yet)" } else { &s.name };
+        let name: String<40> = cv.fit(Weight::Regular, 14, name, card_w - 2 * pad);
+        cv.text(x0 + pad, y0 + pad, Weight::Regular, 14, BLACK, &name);
+        let body_y = y0 + pad + lh;
         for (i, l) in lines.iter().enumerate() {
             let l: String<40> = cv.fit(Weight::Regular, 14, l, text_w);
             cv.text(x0 + pad, body_y + i as i32 * lh, Weight::Regular, 14, INK, &l);
         }
         if let Some(qr) = qr {
-            let (qx, qy) = (x0 + card_w - pad - 4 - (qr_px + n * scale) / 2, y0 + (card_h - n * scale) / 2); // centred in the 140 px square and vertically in the card
+            let (qx, qy) = (x0 + card_w - pad - 4 - (qr_px + n * scale) / 2, body_y + 4 + (qr_px - n * scale) / 2); // centred in the 140 px square, 4 px border
             for my in 0..n {
                 for mx in 0..n {
                     if qr.get_module(mx, my) {
