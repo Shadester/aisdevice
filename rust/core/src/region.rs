@@ -1,4 +1,4 @@
-//! Everything specific to the area on the map (see main/region.h; regenerate for another place).
+//! Everything specific to the area on the map (see esp-idf/main/region.h; regenerate for another place).
 
 /// AIS feed box (Open Waters order: south, west, north, east, degrees).
 pub const FEED: [f32; 4] = [37.4, -122.7, 38.0, -122.2];

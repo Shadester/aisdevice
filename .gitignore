@@ -3,7 +3,7 @@ build/
 managed_components/
 sdkconfig
 sdkconfig.old
-main/secrets.h
+secrets.h
 screenshot.png
 screenshot.png.bmp
 __pycache__/

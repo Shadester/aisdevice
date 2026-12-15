@@ -1,5 +1,5 @@
 //! The whole UI as one state machine: map page, ship list, filter page, ship card. No hardware in here: touch events go in,
-//! pixels come out into an RGB565 buffer (`draw`). Mirrors main/map.c, ui_list.c and ui_filter.c.
+//! pixels come out into an RGB565 buffer (`draw`). Mirrors esp-idf/main/map.c, ui_list.c and ui_filter.c.
 use alloc::{vec, vec::Vec};
 use core::fmt::Write;
 

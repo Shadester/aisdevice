@@ -1,4 +1,4 @@
-// Generated from main/coast.c by tools/coast_c_to_rs.py (OpenStreetMap coastline, ODbL, (c) OpenStreetMap contributors).
+// Generated from esp-idf/main/coast.c by tools/coast_c_to_rs.py (OpenStreetMap coastline, ODbL, (c) OpenStreetMap contributors).
 pub const LAT0: f32 = 37.15;
 pub const LAT1: f32 = 38.45;
 pub const LON0: f32 = -123.05;

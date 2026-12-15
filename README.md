@@ -2,7 +2,7 @@
 
 A pocket-sized live ship map for the **Waveshare ESP32-S3-Touch-LCD-3.5-C**. It shows vessels moving around San Francisco Bay on a 3.5" touch screen, on a map drawn on the device from OpenStreetMap coastline data. Tap a ship to see what it is, where it is going, and scan a QR code to open its page with photos on VesselFinder.
 
-Built with ESP-IDF 5.5 and LVGL 9.6. No phone, PC or cloud account is needed after setup, only Wi-Fi.
+Two firmwares for the same board, same features: [`esp-idf/`](esp-idf) (C, ESP-IDF 5.5 and LVGL 9.6) and [`rust/`](rust) (bare-metal Rust, no ESP-IDF; see [The Rust version](#the-rust-version)). No phone, PC or cloud account is needed after setup, only Wi-Fi.
 
 | Overview | Tap a ship | Zoomed in |
 |:---:|:---:|:---:|
@@ -33,13 +33,13 @@ Show only the ships you care about, here cargo ships. The filter page, the map a
 - [Waveshare ESP32-S3-Touch-LCD-3.5-C](https://www.waveshare.com/wiki/ESP32-S3-Touch-LCD-3.5) (ESP32-S3, 16 MB flash, 8 MB PSRAM, ST7796 320x480 display, FT6336 touch, QMI8658 IMU). The "-C" camera variant is the one used here. The "3.5B" is a different panel and will not work without driver changes.
 - A USB-C cable. The board runs from USB power; no battery is needed.
 
-## Quick start
+## Quick start (ESP-IDF firmware)
 
 Requirements: [ESP-IDF 5.5](https://docs.espressif.com/projects/esp-idf/en/v5.5/esp32s3/get-started/), Wi-Fi with internet access, and Python 3 on the machine you flash from.
 
 ```sh
 git clone https://github.com/Shadester/aisdevice.git
-cd aisdevice
+cd aisdevice/esp-idf
 cp main/secrets.example.h main/secrets.h     # then edit: Wi-Fi name, password, OTA token
 . ~/esp/esp-idf-v5.5.4/export.sh              # or wherever ESP-IDF lives
 idf.py set-target esp32s3
@@ -66,6 +66,21 @@ tools/view.sh <device-ip>                    # current map view as JSON
 
 All endpoints require the `OTA_TOKEN` from `secrets.h` in an `X-Token` header (the scripts add it). It is plain HTTP with a shared token, meant for a trusted home network, not the open internet. A new image that crashes on boot is rolled back automatically to the previous one; it is marked good after running for 15 seconds.
 
+## The Rust version
+
+`rust/` is the same firmware written in Rust on `esp-hal` 1.3 and Embassy, with no ESP-IDF and no LVGL: the map, ship card with QR code, list, filter, pinch zoom, auto-rotation, TLS-verified feed, OTA, screenshot and debug endpoints all work. The UI runs on the second core, so a slow TLS handshake or Wi-Fi hiccup never freezes the screen. Build and flash steps are in [`rust/README.md`](rust/README.md). The two share the board, the partition table, the OTA/screenshot scripts' protocol and `esp-idf/main/secrets.h`.
+
+Measured on the same board (San Francisco Bay, about 200 ships):
+
+| | ESP-IDF + LVGL (C) | Rust |
+|---|---|---|
+| App image | 1,563,072 B | 1,351,136 B (14% smaller) |
+| Frame: draw + send to the panel | not measured | 55 ms (draw 24 + send 31), about 18 frames/s while panning |
+| Reset to Wi-Fi up | 3.1 s | 4 s |
+| Reset to first ships on screen | about 10 s | about 26 s |
+
+The Rust image is smaller and its UI never blocks, but it is slower to show the first ships: it fetches the REST snapshot over TLS before it opens the websocket, while the C firmware shows websocket ships right away. Unlike the C firmware, it verifies the server certificate with unreleased `embedded-tls` (details in `CLAUDE.md`). I did not instrument the LVGL frame time, so there is no frame-time figure for the C version.
+
 ## Using it
 
 | Gesture | Action |
@@ -81,7 +96,7 @@ Turn the board to rotate the screen. The default view resets on every rotation.
 
 ## Show another area
 
-One command sets up everything that is specific to a place: the coastline polygons and `main/region.h` (AIS feed box, longitude squeeze, default views).
+One command sets up everything that is specific to a place: the coastline polygons and `esp-idf/main/region.h` (AIS feed box, longitude squeeze, default views).
 
 ```sh
 python3 tools/region.py "Gothenburg, Sweden"
@@ -108,7 +123,7 @@ It looks the place up on OpenStreetMap, downloads the coastline from Overpass, b
 - **Natural Earth fallback.** If Overpass is down, `auto` uses the public-domain [Natural Earth](https://www.naturalearthdata.com/) 1:10 million coastline (one 10 MB download from GitHub, no server limits). It is coarse, accurate to roughly 1 km: the Bay and Gothenburg's coast are recognisable, but small islands and harbours are missing (Gothenburg's archipelago collapses to one polygon). You can ask for it with `--source natural-earth`.
 - **If no Overpass server answers** (they are public and often busy, and they ban anonymous tools such as plain `curl`; the script identifies itself and retries), it prints the query. Run it at https://overpass-turbo.eu (settings, pick another server), choose *Export > GeoJSON > download*, then run `python3 tools/region.py --geojson export.geojson --bbox S W N E` with the same box you queried.
 - The self-test samples the coastline and checks that land is on the correct side. It refuses to write the data if the polygons come out flipped or the box was wrong.
-- The default views are centred on the feed box. To tune them, pan and zoom on the device, run `tools/view.sh <device-ip>`, and put the numbers into `PORTRAIT_*` / `LANDSCAPE_*` in `main/region.h` (`scale` = fit x 2^zf, see the comments there).
+- The default views are centred on the feed box. To tune them, pan and zoom on the device, run `tools/view.sh <device-ip>`, and put the numbers into `PORTRAIT_*` / `LANDSCAPE_*` in `esp-idf/main/region.h` (`scale` = fit x 2^zf, see the comments there).
 
 ## How it works
 
@@ -126,29 +141,30 @@ QMI8658 IMU  ──▶ orient.c (rotation)
 
 | Path | Purpose |
 |---|---|
-| `main/main.c` | Entry point: startup order, OTA rollback guard |
-| `main/board.c` | Display, touch controller and LVGL bring-up (pins) |
-| `main/net.c` | Wi-Fi with backoff reconnect, starts web server and feed |
-| `main/feed.c` | Open Waters websocket + REST snapshot, JSON parsing |
-| `main/ships.c` | Ship table in PSRAM, lock, upsert, snapshot |
-| `main/map.c` | Map screen: pan/zoom, ship card |
-| `main/ui_list.c`, `ui_filter.c` | Ship list page and filter page (`ui.h` is their interface to the map) |
-| `main/view.c`, `raster.c` | Projection and the software rasterizer for the base map (no LVGL, host-tested) |
-| `main/shipinfo.c` | AIS type, status and destination text, filter categories (no ESP-IDF, host-tested) |
-| `main/filter.c` | Ship category filter, saved in flash |
-| `main/touch.c` | FT6336 as an LVGL pointer, pinch distance |
-| `main/orient.c` | Auto-rotation from the accelerometer |
-| `main/web.c`, `web_maint.c`, `web_debug.c` | HTTP server; OTA and screenshot; debug endpoints (view, select, page, filter) |
-| `main/region.h` | Area settings (generated by `tools/region.py`) |
-| `main/coast.c`, `coast.h` | Generated map data |
+| `esp-idf/main/main.c` | Entry point: startup order, OTA rollback guard |
+| `esp-idf/main/board.c` | Display, touch controller and LVGL bring-up (pins) |
+| `esp-idf/main/net.c` | Wi-Fi with backoff reconnect, starts web server and feed |
+| `esp-idf/main/feed.c` | Open Waters websocket + REST snapshot, JSON parsing |
+| `esp-idf/main/ships.c` | Ship table in PSRAM, lock, upsert, snapshot |
+| `esp-idf/main/map.c` | Map screen: pan/zoom, ship card |
+| `esp-idf/main/ui_list.c`, `ui_filter.c` | Ship list page and filter page (`ui.h` is their interface to the map) |
+| `esp-idf/main/view.c`, `raster.c` | Projection and the software rasterizer for the base map (no LVGL, host-tested) |
+| `esp-idf/main/shipinfo.c` | AIS type, status and destination text, filter categories (no ESP-IDF, host-tested) |
+| `esp-idf/main/filter.c` | Ship category filter, saved in flash |
+| `esp-idf/main/touch.c` | FT6336 as an LVGL pointer, pinch distance |
+| `esp-idf/main/orient.c` | Auto-rotation from the accelerometer |
+| `esp-idf/main/web.c`, `web_maint.c`, `web_debug.c` | HTTP server; OTA and screenshot; debug endpoints (view, select, page, filter) |
+| `esp-idf/main/region.h` | Area settings (generated by `tools/region.py`) |
+| `esp-idf/main/coast.c`, `coast.h` | Generated map data |
 | `tools/region.py` | One-command setup of the map for any area |
 | `tools/mkcoast.py` | Coastline to polygon conversion (used by `region.py`) |
-| `tools/` | `ota.sh`, `screenshot.sh`, `view.sh` |
+| `esp-idf/tools/` | `ota.sh`, `screenshot.sh`, `view.sh` |
+| `rust/` | The Rust firmware (see below) |
 | `CLAUDE.md` | Hardware notes, pin table, measured screen and touch orientation |
 
 ## Tests
 
-`tools/test.sh` builds and runs the host tests with the system C compiler and Python, no board or ESP-IDF needed: ship type and destination formatting, the map projection, the rasterizer (it renders the San Francisco map and compares pixel hashes, so changes to the drawing code cannot silently alter the map) and the coastline pipeline in `tools/mkcoast.py`.
+`esp-idf/tools/test.sh` builds and runs the host tests with the system C compiler and Python, no board or ESP-IDF needed: ship type and destination formatting, the map projection, the rasterizer (it renders the San Francisco map and compares pixel hashes, so changes to the drawing code cannot silently alter the map) and the coastline pipeline in `tools/mkcoast.py`.
 
 ## Limitations
 
@@ -161,11 +177,11 @@ QMI8658 IMU  ──▶ orient.c (rotation)
 ## Credits
 
 - Ship data: [Open Waters AIS](https://openwaters.io/api/ais/) (relaying other community feeds).
-- Map data: © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, [ODbL](https://opendatacommons.org/licenses/odbl/). `main/coast.c` is derived from it (or, with the fallback, from public-domain [Natural Earth](https://www.naturalearthdata.com/) data).
+- Map data: © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, [ODbL](https://opendatacommons.org/licenses/odbl/). `esp-idf/main/coast.c` is derived from it (or, with the fallback, from public-domain [Natural Earth](https://www.naturalearthdata.com/) data).
 - QR links: [VesselFinder](https://www.vesselfinder.com/).
 - Libraries: [LVGL](https://lvgl.io/), ESP-IDF and the Espressif components `esp_lvgl_port`, `esp_lcd_st7796`, `esp_lcd_touch_ft5x06`, `esp_websocket_client` and `mdns`.
 - Pin mapping from the [Waveshare demos](https://github.com/waveshareteam/ESP32-S3-Touch-LCD-3.5).
 
 ## License
 
-[MIT](LICENSE) for the code. The map data in `main/coast.c` is under the ODbL, see above.
+[MIT](LICENSE) for the code. The map data in `esp-idf/main/coast.c` is under the ODbL, see above.

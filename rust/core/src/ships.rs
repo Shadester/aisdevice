@@ -1,5 +1,5 @@
 //! The ship table: MMSI-keyed, fixed size, ships age out after 10 minutes. Pure (time is passed in), host-tested.
-//! Mirrors main/ships.c.
+//! Mirrors esp-idf/main/ships.c.
 use alloc::vec::Vec;
 use heapless::String;
 

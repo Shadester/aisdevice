@@ -1,5 +1,5 @@
 //! HTTP server on port 80, same endpoints as the C firmware plus `/status`. Every request needs the header
-//! `X-Token: <OTA_TOKEN>` (from main/secrets.h). Plain HTTP on the LAN, like the C version.
+//! `X-Token: <OTA_TOKEN>` (from esp-idf/main/secrets.h). Plain HTTP on the LAN, like the C version.
 use alloc::{vec, vec::Vec};
 
 use embassy_net::{tcp::TcpSocket, Stack};

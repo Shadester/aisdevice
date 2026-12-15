@@ -1,13 +1,13 @@
-/// Wi-Fi name and password come from the C project's gitignored `main/secrets.h`, so the credentials live in one place.
+/// Wi-Fi name and password come from the C project's gitignored `esp-idf/main/secrets.h`, so the credentials live in one place.
 fn secrets() {
-    let path = "../../main/secrets.h";
+    let path = "../../esp-idf/main/secrets.h";
     println!("cargo:rerun-if-changed={path}");
-    let text = std::fs::read_to_string(path).expect("main/secrets.h missing: copy main/secrets.example.h and fill it in");
+    let text = std::fs::read_to_string(path).expect("main/secrets.h missing: copy esp-idf/main/secrets.example.h and fill it in");
     for key in ["WIFI_SSID", "WIFI_PASS", "OTA_TOKEN"] {
         let value = text
             .lines()
             .find_map(|l| l.trim().strip_prefix("#define")?.trim().strip_prefix(key)?.trim().strip_prefix('"')?.strip_suffix('"'))
-            .unwrap_or_else(|| panic!("{key} not defined in main/secrets.h"));
+            .unwrap_or_else(|| panic!("{key} not defined in esp-idf/main/secrets.h"));
         println!("cargo:rustc-env={key}={value}");
     }
 }

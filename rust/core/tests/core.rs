@@ -1,4 +1,4 @@
-//! Port of test/test_main.c: the same cases and the same golden render hashes, so the Rust rasterizer is proven pixel-identical
+//! Port of esp-idf/test/test_main.c: the same cases and the same golden render hashes, so the Rust rasterizer is proven pixel-identical
 //! to the C one on the committed San Francisco data.
 use aiscore::coast::{LAT0, LAT1, LON0, LON1};
 use aiscore::filter::Filter;

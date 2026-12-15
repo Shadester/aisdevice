@@ -1,5 +1,5 @@
 //! Parsing of the Open Waters feed: websocket events (aisstream-style JSON) and the REST snapshot (GeoJSON).
-//! Pure and host-tested against real samples. Mirrors main/feed.c.
+//! Pure and host-tested against real samples. Mirrors esp-idf/main/feed.c.
 use serde::Deserialize;
 
 use crate::ships::{set_str, Position, Ship, ShipTable};
