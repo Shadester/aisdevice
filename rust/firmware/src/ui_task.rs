@@ -25,7 +25,6 @@ fn lock<T>(m: &'static Mutex<CriticalSectionRawMutex, T>) -> MutexGuard<'static,
 }
 
 pub fn ui_loop(mut display: Display, bus: &'static Bus, saved_filter: Option<u16>) -> ! {
-    flash::UI_RUNNING.store(true, core::sync::atomic::Ordering::Release);
     let mut app = ui::App::new(W, H);
     let mut fonts = text::Fonts::new();
     if let Some(mask) = saved_filter {
@@ -116,7 +115,6 @@ pub fn ui_loop(mut display: Display, bus: &'static Bus, saved_filter: Option<u16
             present(&mut app, &mut fonts, &mut display);
             last_present = Instant::now();
         }
-        flash::ui_park_point();
         Delay::new().delay_millis(5);
     }
 }

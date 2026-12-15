@@ -6,7 +6,7 @@ use embassy_time::{Duration, Timer};
 use esp_bootloader_esp_idf::{ota::OtaImageState, ota_updater::OtaUpdater, partitions::PARTITION_TABLE_MAX_LEN};
 use log::{info, warn};
 
-use crate::flash::{with_ui_parked, FLASH};
+use crate::flash::FLASH;
 use crate::http::{respond, Request};
 
 const SECTOR: usize = 4096;
@@ -58,12 +58,12 @@ pub async fn ota(sock: &mut TcpSocket<'_>, req: &Request, buf: &mut [u8]) -> Res
                 first = false;
                 if written >= erased {
                     let to = (erased + ERASE_BLOCK).min(erase_to);
-                    with_ui_parked(|| region.erase(erased as u32, to as u32)).map_err(|_| "erase")?;
+                    region.erase(erased as u32, to as u32).map_err(|_| "erase")?;
                     erased = to;
                     info!("ota: {} KB erased, {} KB written", erased / 1024, written / 1024);
                     embassy_futures::yield_now().await; // let Wi-Fi and the TCP stack run between blocks
                 }
-                with_ui_parked(|| region.write(written as u32, &block[..fill.div_ceil(4) * 4])).map_err(|_| "flash write")?;
+                region.write(written as u32, &block[..fill.div_ceil(4) * 4]).map_err(|_| "flash write")?;
                 written += fill;
                 fill = 0;
                 block.fill(0xff);
@@ -71,8 +71,8 @@ pub async fn ota(sock: &mut TcpSocket<'_>, req: &Request, buf: &mut [u8]) -> Res
         }
     }
     info!("ota: image written, activating");
-    with_ui_parked(|| updater.activate_next_partition()).map_err(|_| "activate")?;
-    with_ui_parked(|| updater.set_current_ota_state(OtaImageState::New)).map_err(|_| "ota state")?;
+    updater.activate_next_partition().map_err(|_| "activate")?;
+    updater.set_current_ota_state(OtaImageState::New).map_err(|_| "ota state")?;
     drop(updater);
     drop(guard);
     respond(sock, "200 OK", "text/plain", b"ok, rebooting\n").await?;
@@ -92,7 +92,7 @@ pub async fn mark_valid_task(stack: Stack<'static>) {
     if let Some(flash) = guard.as_mut() {
         let mut table = [0u8; PARTITION_TABLE_MAX_LEN];
         if let Ok(mut updater) = OtaUpdater::new(flash, &mut table) {
-            match with_ui_parked(|| updater.set_current_ota_state(OtaImageState::Valid)) {
+            match updater.set_current_ota_state(OtaImageState::Valid) {
                 Ok(()) => info!("ota: image marked valid"),
                 Err(e) => warn!("ota: could not mark valid: {e:?}"),
             }

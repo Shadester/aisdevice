@@ -6,7 +6,6 @@
 //! Cross-core state lives in `shared` (UI <-> HTTP), `feed::SHIPS` (the ship table) and `status` (counters).
 #![no_std]
 #![no_main]
-#![feature(asm_experimental_arch)] // Xtensa inline asm: flash::park_in_ram masks interrupts on its own core only
 
 extern crate alloc;
 
@@ -59,15 +58,15 @@ static UI_CORE_STACK: ConstStaticCell<Stack<UI_STACK_SIZE>> = ConstStaticCell::n
 async fn main(spawner: Spawner) -> ! {
     esp_println::logger::init_logger_from_env();
     let p = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::max()));
-    // The reclaimed segment overlaps the ROM stack by 8 KB on the S3: when core 1 is released the ROM writes the top 64 bytes,
-    // corrupting whatever heap object sits there (a Wi-Fi timer: the Wi-Fi task jumped to address 0, ~1 boot in 3). Leave
-    // those 8 KB out. esp-hal issue #6973, fixed in esp-hal 1.3 (PR #6986); drop the "- 8192" after upgrading.
+    // The whole reclaimed segment. Before esp-hal 1.3 it overlapped the ROM stack by 8 KB on the S3, and releasing core 1
+    // overwrote the top 64 bytes of this heap (a Wi-Fi timer: the Wi-Fi task jumped to address 0, ~1 boot in 3; esp-hal
+    // issue #6973). 1.3 ends the segment before the ROM stack, so it is 8 KB smaller than the 73744 of older templates.
     esp_alloc::heap_allocator!(#[esp_hal::ram(reclaimed)] size: 73744 - 8192);
     // more internal heap for the Wi-Fi driver; core 0's stack is the internal RAM left over after this and the UI stack
     esp_alloc::heap_allocator!(size: 96 * 1024);
     esp_alloc::psram_allocator!(p.PSRAM, esp_hal::psram); // 8 MB: frame buffers and the raster scratch live here
     let timg0 = TimerGroup::new(p.TIMG0);
-    esp_rtos::start(timg0.timer0, p.FROM_CPU_INTR0);
+    esp_rtos::start(timg0.timer0);
 
     // board
     let i2c = I2c::new(p.I2C0, I2cConfig::default().with_frequency(Rate::from_khz(400))).unwrap().with_sda(p.GPIO8).with_scl(p.GPIO7);
@@ -78,8 +77,8 @@ async fn main(spawner: Spawner) -> ! {
     info!("display up");
 
     // shared state, before any task reads it
-    // flash writes park the UI core cooperatively (flash::with_ui_parked), so esp-storage must not stall it itself
-    *flash::FLASH.lock().await = Some(unsafe { esp_storage::FlashStorage::new(p.FLASH).multicore_ignore() });
+    // default strategy AutoPark: the driver holds the UI core in a RAM loop while it writes
+    *flash::FLASH.lock().await = Some(esp_hal::flash::Flash::new(p.FLASH, Default::default()).expect("flash"));
     *shared::lock(&shared::FRAME).await = vec![0u16; (ui::MAX_DIM * ui::MAX_DIM) as usize];
     *shared::lock(&feed::SHIPS).await = Some(aiscore::ships::ShipTable::new());
     let saved_filter = flash::load_filter().await; // read on core 0, before the UI core runs
