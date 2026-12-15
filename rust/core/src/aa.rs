@@ -48,24 +48,62 @@ pub fn fill_rect(px: &mut [u16], w: i32, h: i32, x: i32, y: i32, rw: i32, rh: i3
     }
 }
 
-pub fn fill_circle(px: &mut [u16], w: i32, h: i32, cx: f32, cy: f32, r: f32, c: u16) {
-    each(w, h, cx - r - 1.0, cy - r - 1.0, cx + r + 1.0, cy + r + 1.0, |x, y, fx, fy| {
-        let d = r - libm::sqrtf((fx - cx) * (fx - cx) + (fy - cy) * (fy - cy));
-        put(px, w, h, x, y, c, coverage(d));
-    });
+/// Fill pixels `x0..=x1` of row `y` (clipped) with full colour or one constant coverage.
+fn span(px: &mut [u16], w: i32, h: i32, y: i32, x0: i32, x1: i32, c: u16, a: u8) {
+    let (x0, x1) = (x0.max(0), x1.min(w - 1));
+    if y < 0 || y >= h || x0 > x1 || a == 0 {
+        return;
+    }
+    let row = &mut px[(y * w + x0) as usize..=(y * w + x1) as usize];
+    if a == 255 {
+        row.fill(c);
+    } else {
+        row.iter_mut().for_each(|p| *p = blend(*p, c, a));
+    }
 }
 
-/// Rounded rectangle with its top-left corner at (x, y).
+/// Anti-aliased filled circle. Each row fills its solid middle as a run and only runs the distance test on the rim.
+pub fn fill_circle(px: &mut [u16], w: i32, h: i32, cx: f32, cy: f32, r: f32, c: u16) {
+    let lo = (r - 1.0).max(0.0);
+    let (ya, yb) = (libm::floorf(cy - r - 1.0) as i32, libm::ceilf(cy + r + 1.0) as i32);
+    let (xa, xb) = (libm::floorf(cx - r - 1.0) as i32, libm::ceilf(cx + r + 1.0) as i32);
+    for y in ya.max(0)..=yb.min(h - 1) {
+        let fy = y as f32 + 0.5;
+        let dy2 = (fy - cy) * (fy - cy);
+        let hw = if dy2 < lo * lo { libm::sqrtf(lo * lo - dy2) } else { -1.0 };
+        // solid pixels: centre within hw of cx; none when hw < 0
+        let (s0, s1) = if hw < 0.0 { (xb + 1, xb) } else { (libm::ceilf(cx - hw - 0.5) as i32, libm::floorf(cx + hw - 0.5) as i32) };
+        span(px, w, h, y, s0, s1, c, 255);
+        for x in (xa..s0.min(xb + 1)).chain((s1 + 1).max(xa)..=xb) {
+            let d = r - libm::sqrtf((x as f32 + 0.5 - cx) * (x as f32 + 0.5 - cx) + dy2);
+            put(px, w, h, x, y, c, coverage(d));
+        }
+    }
+}
+
+/// Rounded rectangle with its top-left corner at (x, y). Per row, the part between the corner arcs has constant coverage
+/// and is filled as a run; the distance test only runs on the left and right ends.
 pub fn fill_round_rect(px: &mut [u16], w: i32, h: i32, x: f32, y: f32, rw: f32, rh: f32, radius: f32, c: u16) {
     let r = radius.min(rw / 2.0).min(rh / 2.0);
     let (cx, cy, hx, hy) = (x + rw / 2.0, y + rh / 2.0, rw / 2.0 - r, rh / 2.0 - r);
-    each(w, h, x - 1.0, y - 1.0, x + rw + 1.0, y + rh + 1.0, |px_, py_, fx, fy| {
-        // signed distance to a rounded box, positive inside
-        let (qx, qy) = ((fx - cx).abs() - hx, (fy - cy).abs() - hy);
-        let outside = libm::sqrtf(qx.max(0.0) * qx.max(0.0) + qy.max(0.0) * qy.max(0.0));
-        let d = r - (outside + qx.max(qy).min(0.0));
-        put(px, w, h, px_, py_, c, coverage(d));
-    });
+    let (ya, yb) = (libm::floorf(y - 1.0) as i32, libm::ceilf(y + rh + 1.0) as i32);
+    let (xa, xb) = (libm::floorf(x - 1.0) as i32, libm::ceilf(x + rw + 1.0) as i32);
+    // pixels whose centre is strictly inside (cx - hx, cx + hx) have the same coverage all along a row
+    let (i0, i1) = if r >= 1.0 { (libm::floorf(cx - hx - 0.5) as i32 + 1, libm::ceilf(cx + hx - 0.5) as i32 - 1) } else { (xb + 1, xb) };
+    let (i0, i1) = if i0 > i1 { (xb + 1, xb) } else { (i0.max(xa), i1.min(xb)) };
+    for py in ya.max(0)..=yb.min(h - 1) {
+        let fy = py as f32 + 0.5;
+        let qy = (fy - cy).abs() - hy;
+        span(px, w, h, py, i0, i1, c, if qy < 0.0 { 255 } else { coverage(r - qy) });
+        for pxl in (xa..i0).chain((i1 + 1)..=xb) {
+            let fx = pxl as f32 + 0.5;
+            // signed distance to a rounded box, positive inside
+            let qx = (fx - cx).abs() - hx;
+            let (ox, oy) = (qx.max(0.0), qy.max(0.0));
+            let outside = if ox == 0.0 { oy } else if oy == 0.0 { ox } else { libm::sqrtf(ox * ox + oy * oy) };
+            put(px, w, h, pxl, py, c, coverage(r - (outside + qx.max(qy).min(0.0))));
+        }
+    }
 }
 
 /// A straight line `width` px thick with round ends.
@@ -74,9 +112,18 @@ pub fn line(px: &mut [u16], w: i32, h: i32, x0: f32, y0: f32, x1: f32, y1: f32, 
     let (dx, dy) = (x1 - x0, y1 - y0);
     let len2 = (dx * dx + dy * dy).max(1e-6);
     each(w, h, x0.min(x1) - r - 1.0, y0.min(y1) - r - 1.0, x0.max(x1) + r + 1.0, y0.max(y1) + r + 1.0, |x, y, fx, fy| {
-        let t = (((fx - x0) * dx + (fy - y0) * dy) / len2).clamp(0.0, 1.0);
+        let mut t = ((fx - x0) * dx + (fy - y0) * dy) / len2;
+        if t < 0.0 {
+            t = 0.0;
+        } else if t > 1.0 {
+            t = 1.0;
+        }
         let (ex, ey) = (fx - (x0 + t * dx), fy - (y0 + t * dy));
-        put(px, w, h, x, y, c, coverage(r - libm::sqrtf(ex * ex + ey * ey)));
+        let d2 = ex * ex + ey * ey;
+        // square root only on the edge ramp
+        let (lo, hi) = ((r - 0.5).max(0.0), r + 0.5);
+        let a = if d2 <= lo * lo { 255 } else if d2 >= hi * hi { 0 } else { coverage(r - libm::sqrtf(d2)) };
+        put(px, w, h, x, y, c, a);
     });
 }
 
