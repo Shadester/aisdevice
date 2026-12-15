@@ -137,6 +137,10 @@ fn raster_golden() {
     assert_eq!(h1, render(320, 480, PORTRAIT_LAT, PORTRAIT_LON, 0.893, &mut b).1);
     let land = a.iter().filter(|&&p| p == 0x2222).count();
     assert!(land > 0 && a.iter().any(|&p| p == 0x1111));
+    // the points and hashes below belong to the committed San Francisco data; another area (tools/region.py) skips them
+    if (LAT0, LAT1, LON0, LON1) != (37.15, 38.45, -123.05, -121.95) {
+        return;
+    }
     let at = |lon: f32, lat: f32| a[v.y(lat) as usize * 320 + v.x(lon) as usize];
     assert_eq!(at(-122.2712, 37.8044), 0x2222); // downtown Oakland
     assert_eq!(at(-122.4786, 37.8190), 0x1111); // Golden Gate strait

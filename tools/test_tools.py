@@ -1,9 +1,9 @@
-"""Tests for the pure parts of tools/mkcoast.py and tools/region.py (no network). Run with tools/test.sh."""
+"""Tests for the pure parts of tools/mkcoast.py and tools/region.py (no network). Run with esp-idf/tools/test.sh or `python3 -I tools/test_tools.py`."""
 import os
 import sys
 import unittest
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools"))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import mkcoast as m  # noqa: E402
 import region  # noqa: E402
 
@@ -58,6 +58,29 @@ class RegionTool(unittest.TestCase):
         self.assertAlmostEqual((w + e) / 2, 11.97, places=2)
         self.assertAlmostEqual((n - s) * region.KM_PER_DEG / 2, 28, delta=0.2)
         self.assertGreater(e - w, n - s)  # longitude degrees are shorter than latitude degrees away from the equator
+
+
+class RustOutput(unittest.TestCase):
+    def test_region_rs_and_coast_rs(self):
+        import tempfile
+        feed = (37.4, -122.7, 38.0, -122.2)
+        lat, lon, cos, portrait, landscape = region.view_constants(feed)
+        self.assertAlmostEqual(lat, 37.7)
+        self.assertAlmostEqual(cos, 0.79, places=2)
+        self.assertGreater(portrait, landscape)  # the feed box is taller than wide: portrait fits it at a larger scale
+        with tempfile.TemporaryDirectory() as d:
+            region.write_region_rs(os.path.join(d, "region.rs"), feed, "Test")
+            text = open(os.path.join(d, "region.rs")).read()
+            self.assertIn("pub const FEED: [f32; 4] = [37.4, -122.7, 38.0, -122.2];", text)
+            self.assertIn("pub const PORTRAIT_SCALE", text)
+            box = m.Box(37.0, -123.0, 38.0, -122.0)
+            ring = [(-122.5, 37.2), (-122.5, 37.6), (-122.1, 37.6), (-122.1, 37.2)]  # lon, lat like the rest of the pipeline
+            box.write_rust([ring], os.path.join(d, "coast.rs"))
+            c = open(os.path.join(d, "coast.rs")).read()
+            self.assertIn("pub static PTS: [[f32; 2]; 4]", c)
+            self.assertIn("pub static RING_LEN: [u16; 1] = [4];", c)
+            self.assertIn("[37.20000, -122.50000]", c)
+            self.assertIn("pub static RING_BBOX: [[f32; 4]; 1]", c)
 
 
 if __name__ == "__main__":
