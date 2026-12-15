@@ -29,11 +29,17 @@ impl App {
             if x < -20.0 || x > (w + 20) as f32 || y < -20.0 || y > (h + 20) as f32 {
                 continue;
             }
-            let c = if s.mmsi == self.selected { SELECTED } else { SHIP };
+            let c = rgb565(CAT_COLORS[category(s.ship_type)]);
+            let sel = s.mmsi == self.selected;
+            let halo = if sel { SELECTED_HALO } else { HALO };
             if s.sog < 0.5 {
-                draw::square(cv.px, w, h, x as i32, y as i32, c);
+                let r = if sel { 5 } else { 3 };
+                draw::square_r(cv.px, w, h, x as i32, y as i32, r + 1, halo);
+                draw::square_r(cv.px, w, h, x as i32, y as i32, r, c);
             } else {
-                aa::arrow(cv.px, w, h, x, y, s.cog, c);
+                let k = if sel { 1.5 } else { 1.0 };
+                aa::arrow_scaled(cv.px, w, h, x, y, s.cog, k * 1.35, halo);
+                aa::arrow_scaled(cv.px, w, h, x, y, s.cog, k, c);
             }
         }
         // status

@@ -147,9 +147,15 @@ pub fn fill_triangle(px: &mut [u16], w: i32, h: i32, p: [(f32, f32); 3], c: u16)
 
 /// Ship marker for a moving ship: triangle pointing along the course over ground (deg, 0 = north, clockwise).
 pub fn arrow(px: &mut [u16], w: i32, h: i32, x: f32, y: f32, cog_deg: f32, c: u16) {
+    arrow_scaled(px, w, h, x, y, cog_deg, 1.0, c);
+}
+
+/// [`arrow`] grown by `scale` around its centre: draw it larger in another colour first to get an outline.
+pub fn arrow_scaled(px: &mut [u16], w: i32, h: i32, x: f32, y: f32, cog_deg: f32, scale: f32, c: u16) {
     const LOCAL: [(f32, f32); 3] = [(0.0, -9.0), (5.0, 6.0), (-5.0, 6.0)];
+    let local = LOCAL.map(|(lx, ly)| (lx * scale, (ly - 1.0) * scale + 1.0));
     let th = cog_deg * core::f32::consts::PI / 180.0;
     let (sn, cs) = (libm::sinf(th), libm::cosf(th));
-    let p = LOCAL.map(|(lx, ly)| (x + lx * cs - ly * sn, y + lx * sn + ly * cs));
+    let p = local.map(|(lx, ly)| (x + lx * cs - ly * sn, y + lx * sn + ly * cs));
     fill_triangle(px, w, h, p, c);
 }

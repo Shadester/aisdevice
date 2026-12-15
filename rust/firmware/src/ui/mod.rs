@@ -9,7 +9,7 @@ use aiscore::{
     filter::Filter,
     raster::{self, Colors, Scratch},
     region::*,
-    shipinfo::{self, CATS, CAT_NAMES},
+    shipinfo::{self, category, CATS, CAT_COLORS, CAT_NAMES},
     ships::Ship,
     view::{View, ZOOM_MAX},
 };
@@ -33,8 +33,10 @@ const DRAG_PX: i32 = 10;
 const TAP_RADIUS: i32 = 28;
 const ROW_H: i32 = 36;
 const COLORS: Colors = Colors { water: rgb565(0xDCEBF7), land: rgb565(0xE2EED6), shore: rgb565(0x7E9C8A) };
-const SHIP: u16 = rgb565(0x1565C0);
-const SELECTED: u16 = rgb565(0xE53935);
+/// Outline of an ordinary marker: keeps every colour readable on both the pale water and the pale land.
+const HALO: u16 = 0xFFFF;
+/// The selected ship gets a larger black outline (no colour of its own: all of them are taken by ship types).
+const SELECTED_HALO: u16 = rgb565(0x000000);
 
 const WHITE: u16 = 0xFFFF;
 const BLACK: u16 = 0x0000;

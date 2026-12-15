@@ -47,7 +47,7 @@ static void flt_all_cb(lv_event_t *e)  // "All" shows every category, "None" hid
     flt_changed();
 }
 
-static lv_obj_t *flt_row(lv_obj_t *parent, const char *text, int id, bool on)
+static lv_obj_t *flt_row(lv_obj_t *parent, const char *text, int id, bool on, int32_t dot)
 {
     lv_obj_t *row = lv_obj_create(parent);
     lv_obj_set_size(row, lv_pct(100), 42);
@@ -57,7 +57,23 @@ static lv_obj_t *flt_row(lv_obj_t *parent, const char *text, int id, bool on)
     lv_obj_set_scrollable(row, false);
     lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(row, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_label_set_text(lv_label_create(row), text);
+    lv_obj_t *left = lv_obj_create(row);  // dot (the category's marker colour on the map) and text
+    lv_obj_set_size(left, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_style_border_width(left, 0, 0);
+    lv_obj_set_style_bg_opa(left, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_pad_all(left, 0, 0);
+    lv_obj_set_style_pad_column(left, 8, 0);
+    lv_obj_set_scrollable(left, false);
+    lv_obj_set_flex_flow(left, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(left, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    if (dot >= 0) {
+        lv_obj_t *d = lv_obj_create(left);
+        lv_obj_set_size(d, 14, 14);
+        lv_obj_set_style_radius(d, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_border_width(d, 0, 0);
+        lv_obj_set_style_bg_color(d, lv_color_hex(ship_cat_color[dot]), 0);
+    }
+    lv_label_set_text(lv_label_create(left), text);
     lv_obj_t *sw = lv_switch_create(row);
     if (on) lv_obj_add_state(sw, LV_STATE_CHECKED);
     lv_obj_add_event_cb(sw, flt_switch_cb, LV_EVENT_VALUE_CHANGED, (void *)(intptr_t)id);
@@ -98,9 +114,9 @@ void ui_filter_open(void)
     for (int i = 0; i < FILTER_CATS; i++) {
         char buf[48];
         snprintf(buf, sizeof(buf), "%s  (%d)", ship_cat_name[i], counts[i]);
-        flt_row(col, buf, i, filter_cat_on(i));
+        flt_row(col, buf, i, filter_cat_on(i), i);
     }
-    flt_row(col, "Moving ships only", FILTER_CATS, filter_moving_only());
+    flt_row(col, "Moving ships only", FILTER_CATS, filter_moving_only(), -1);
     lv_screen_load(scr);
 }
 

@@ -14,8 +14,13 @@ fn put(px: &mut [u16], w: i32, h: i32, x: i32, y: i32, c: u16) {
 
 /// A ship that is not moving: 7x7 square centred on (x, y).
 pub fn square(px: &mut [u16], w: i32, h: i32, x: i32, y: i32, c: u16) {
-    for dy in -3..=3 {
-        for dx in -3..=3 {
+    square_r(px, w, h, x, y, 3, c);
+}
+
+/// Square of side `2 * r + 1` centred on (x, y).
+pub fn square_r(px: &mut [u16], w: i32, h: i32, x: i32, y: i32, r: i32, c: u16) {
+    for dy in -r..=r {
+        for dx in -r..=r {
             put(px, w, h, x + dx, y + dy, c);
         }
     }

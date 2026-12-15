@@ -30,6 +30,8 @@ static int checks, fails;
 
 static void test_shipinfo(void)
 {
+    for (int i = 0; i < SHIP_CATS; i++)
+        for (int j = i + 1; j < SHIP_CATS; j++) CHECK(ship_cat_color[i] != ship_cat_color[j]);  // every category has its own marker colour
     CHECK(ship_cat(70) == 0 && ship_cat(79) == 0);
     CHECK(ship_cat(80) == 1 && ship_cat(89) == 1);
     CHECK(ship_cat(60) == 2 && ship_cat(69) == 2);

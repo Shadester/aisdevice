@@ -8,6 +8,10 @@ pub const CATS: usize = 9;
 pub const CAT_NAMES: [&str; CATS] =
     ["Cargo", "Tanker", "Passenger", "High-speed craft", "Sailing & pleasure", "Fishing", "Military & law", "Tug & service", "Other / unknown"];
 
+/// Marker colour per category (0xRRGGBB), chosen to stay apart for the common kinds of colour blindness: the pairs that are hard to
+/// tell (cargo teal vs tanker red, orange vs gold) also differ in lightness, and cargo is a blue-green rather than a plain green.
+pub const CAT_COLORS: [u32; CATS] = [0x00796B, 0xC62828, 0x1565C0, 0xEF6C00, 0x8E24AA, 0x6D4C41, 0x455A64, 0xF9A825, 0x757575];
+
 /// Category 0..CATS-1 for an AIS ship type code (unknown types: the last category).
 pub fn category(t: u8) -> usize {
     match t {

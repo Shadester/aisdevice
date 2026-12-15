@@ -21,7 +21,14 @@ impl App {
                 let _ = label.push_str("Moving ships only");
                 self.filter.moving_only()
             };
-            cv.text(14, y + 12, Weight::Regular, 16, INK, &label);
+            // legend: the marker colour of this category on the map
+            let tx = if row < CATS {
+                cv.circle(24.0, (y + 21) as f32, 7.5, rgb565(CAT_COLORS[row]));
+                38
+            } else {
+                14
+            };
+            cv.text(tx, y + 12, Weight::Regular, 16, INK, &label);
             // switch
             let (sx, sy) = (self.w - 70, y + 8);
             cv.rrect(sx, sy, 52, 26, 13.0, if on { BLUE } else { rgb565(0xD5DBE1) });

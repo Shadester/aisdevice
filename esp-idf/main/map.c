@@ -86,20 +86,31 @@ static void ov_draw(lv_event_t *e)
         const ship_t *s = &snap[i];
         int x = (int)view_x(&V, s->lon) + pan_dx, y = (int)view_y(&V, s->lat) + pan_dy;
         if (x < -20 || x > V.w + 20 || y < -20 || y > V.h + 20) continue;
-        lv_color_t col = s->mmsi == selected ? lv_color_hex(0xE53935) : lv_color_hex(0x1565C0);
+        lv_color_t col = lv_color_hex(ship_cat_color[ship_cat(s->type)]);
+        bool sel = s->mmsi == selected;
+        lv_color_t halo = sel ? lv_color_hex(0x000000) : lv_color_hex(0xFFFFFF);  // outline: readable on pale water and land; the selected ship's is black and larger
         if (s->sog < 0.5f) {  // not moving: square
+            int r = sel ? 5 : 3;
+            rect.bg_color = halo;
+            lv_area_t ha = {x - r - 1, y - r - 1, x + r + 1, y + r + 1};
+            lv_draw_rect(layer, &rect, &ha);
             rect.bg_color = col;
-            lv_area_t a = {x - 3, y - 3, x + 3, y + 3};
+            lv_area_t a = {x - r, y - r, x + r, y + r};
             lv_draw_rect(layer, &rect, &a);
         } else {  // moving: triangle pointing along course over ground
             float th = s->cog * (float)M_PI / 180.0f, sn = sinf(th), cs = cosf(th);
             const float loc[3][2] = {{0, -9}, {5, 6}, {-5, 6}};
-            tri.color = col;
-            for (int j = 0; j < 3; j++) {
-                tri.p[j].x = (lv_value_precise_t)(x + loc[j][0] * cs - loc[j][1] * sn);
-                tri.p[j].y = (lv_value_precise_t)(y + loc[j][0] * sn + loc[j][1] * cs);
+            float k = sel ? 1.5f : 1.0f;
+            for (int pass = 0; pass < 2; pass++) {  // pass 0: the larger outline, pass 1: the coloured marker
+                float sc = pass == 0 ? k * 1.35f : k;
+                tri.color = pass == 0 ? halo : col;
+                for (int j = 0; j < 3; j++) {
+                    float lx = loc[j][0] * sc, ly = (loc[j][1] - 1.0f) * sc + 1.0f;
+                    tri.p[j].x = (lv_value_precise_t)(x + lx * cs - ly * sn);
+                    tri.p[j].y = (lv_value_precise_t)(y + lx * sn + ly * cs);
+                }
+                lv_draw_triangle(layer, &tri);
             }
-            lv_draw_triangle(layer, &tri);
         }
     }
 }

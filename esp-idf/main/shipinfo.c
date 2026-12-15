@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
+const uint32_t ship_cat_color[SHIP_CATS] = {0x00796B, 0xC62828, 0x1565C0, 0xEF6C00, 0x8E24AA, 0x6D4C41, 0x455A64, 0xF9A825, 0x757575};
 const char *const ship_cat_name[SHIP_CATS] = {"Cargo",   "Tanker",        "Passenger",    "High-speed craft", "Sailing & pleasure",
                                               "Fishing", "Military & law", "Tug & service", "Other / unknown"};
 
