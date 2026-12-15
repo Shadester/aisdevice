@@ -22,7 +22,7 @@ pub static SHIPS: Mutex<CriticalSectionRawMutex, Option<ShipTable>> = Mutex::new
 use core::sync::atomic::Ordering::Relaxed;
 
 const MSG_MAX: usize = 16 * 1024;
-const SNAP_MAX: usize = 320 * 1024;
+const SNAP_MAX: usize = 192 * 1024; // the SF Bay snapshot is ~90 KB
 const SNAP_EVERY: Duration = Duration::from_secs(10 * 60);
 
 pub fn now_us() -> i64 {
@@ -38,9 +38,10 @@ fn bbox() -> String {
 #[embassy_executor::task]
 pub async fn snapshot_task(stack: Stack<'static>) {
     stack.wait_config_up().await;
-    let mut body = Vec::<u8>::with_capacity(SNAP_MAX);
     loop {
         stats::SNAP_STEP.store(1, Relaxed); // fetching
+        // the buffer lives only while fetching and parsing: 10 minutes of idle time would otherwise hold 192 KB of PSRAM
+        let mut body = allocator_api2::vec::Vec::with_capacity_in(SNAP_MAX, esp_alloc::ExternalMemory);
         let wait = match fetch_snapshot(stack, &mut body).await {
             Ok(()) => {
                 stats::SNAP_STEP.store(2, Relaxed); // parsing
@@ -61,12 +62,13 @@ pub async fn snapshot_task(stack: Stack<'static>) {
             }
         };
         info!("heap: {} bytes free, {} used", esp_alloc::HEAP.free(), esp_alloc::HEAP.used());
+        drop(body);
         stats::SNAP_STEP.store(3, Relaxed); // sleeping
         Timer::after(wait).await;
     }
 }
 
-async fn fetch_snapshot(stack: Stack<'static>, body: &mut Vec<u8>) -> Result<(), &'static str> {
+async fn fetch_snapshot(stack: Stack<'static>, body: &mut allocator_api2::vec::Vec<u8, esp_alloc::ExternalMemory>) -> Result<(), &'static str> {
     open_tls!(stack, tls);
     // HTTP/1.0: the server must then answer without chunked transfer encoding, so the body is everything until close
     let req = alloc::format!("GET /v1/vessels?bbox={}&max_age=10m HTTP/1.0\r\nHost: {HOST}\r\nAccept: application/json\r\n\r\n", bbox());

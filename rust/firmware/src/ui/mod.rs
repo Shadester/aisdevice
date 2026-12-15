@@ -27,6 +27,8 @@ mod map;
 use canvas::Canvas;
 
 pub const MAX_DIM: i32 = 480;
+/// Pixels of the largest frame (480 x 320, either orientation): the frame and the cached map are this big.
+pub const MAX_PIXELS: usize = (MAX_DIM * 320) as usize;
 const DRAG_PX: i32 = 10;
 const TAP_RADIUS: i32 = 28;
 const ROW_H: i32 = 36;
@@ -97,7 +99,7 @@ impl App {
             h,
             rot: 0,
             view: View::new(w, h, PORTRAIT_LAT, PORTRAIT_LON),
-            base: vec![0; (MAX_DIM * MAX_DIM) as usize],
+            base: vec![0; MAX_PIXELS],
             cross: vec![0; MAX_DIM as usize * raster::MAX_CROSS],
             count: vec![0; MAX_DIM as usize],
             ships: Vec::new(),

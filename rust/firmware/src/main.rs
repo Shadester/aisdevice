@@ -52,7 +52,7 @@ mod ws;
 
 /// The UI core's stack. It sits right above the Wi-Fi blob's static data, so an overflow would silently corrupt it;
 /// `GET /status` reports the headroom (`ui_stack_headroom`).
-pub const UI_STACK_SIZE: usize = 24 * 1024; // measured peak ~12 KB (all pages and the card)
+pub const UI_STACK_SIZE: usize = 16 * 1024; // measured peak ~12 KB (all pages and the card)
 static UI_CORE_STACK: ConstStaticCell<Stack<UI_STACK_SIZE>> = ConstStaticCell::new(Stack::new());
 
 #[esp_rtos::main]
@@ -64,7 +64,7 @@ async fn main(spawner: Spawner) -> ! {
     // issue #6973). 1.3 ends the segment before the ROM stack, so it is 8 KB smaller than the 73744 of older templates.
     esp_alloc::heap_allocator!(#[esp_hal::ram(reclaimed)] size: 73744 - 8192);
     // more internal heap for the Wi-Fi driver; core 0's stack is the internal RAM left over after this and the UI stack
-    esp_alloc::heap_allocator!(size: 96 * 1024);
+    esp_alloc::heap_allocator!(size: 104 * 1024);
     esp_alloc::psram_allocator!(p.PSRAM, esp_hal::psram); // 8 MB: frame buffers and the raster scratch live here
     let timg0 = TimerGroup::new(p.TIMG0);
     esp_rtos::start(timg0.timer0);
@@ -80,7 +80,7 @@ async fn main(spawner: Spawner) -> ! {
     // shared state, before any task reads it
     // default strategy AutoPark: the driver holds the UI core in a RAM loop while it writes
     *flash::FLASH.lock().await = Some(esp_hal::flash::Flash::new(p.FLASH, Default::default()).expect("flash"));
-    *shared::lock(&shared::FRAME).await = vec![0u16; (ui::MAX_DIM * ui::MAX_DIM) as usize];
+    *shared::lock(&shared::FRAME).await = vec![0u16; ui::MAX_PIXELS];
     *shared::lock(&feed::SHIPS).await = Some(aiscore::ships::ShipTable::new());
     let saved_filter = flash::load_filter().await; // read on core 0, before the UI core runs
 

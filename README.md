@@ -78,13 +78,13 @@ Measured on the same board (San Francisco Bay, about 200 ships, 2026-12-15). The
 | Redraw with ships (render into the display, SPI send included) | 76-88 ms (40 MHz SPI) | 56 ms (draw 24 + send 32, 80 MHz SPI with DMA) |
 | Re-render the coastline after a view change | 61 ms | 37 ms |
 | Pan or zoom step, coastline plus redraw | about 145 ms | about 93 ms (a drag only shifts the cached map: 56 ms) |
-| Internal RAM free while running | about 60 KB (low point 38 KB) | about 36 KB |
-| PSRAM free (of 8 MB) | 7.23 MB | 6.85 MB |
+| Internal RAM heap free while running | about 60 KB (low point 38 KB) | about 45 KB (a fixed 170 KB heap, so not directly comparable) |
+| PSRAM free (of 8 MB) | 7.23 MB | 7.50 MB |
 | OTA upload of the image over Wi-Fi | 201 s | 33 s |
 | Reset to Wi-Fi up | 3.1 s | 4 s |
 | Reset to first ships on screen | about 10 s | about 12 s |
 
-The Rust version is smaller, redraws and uploads faster, and its UI never blocks on the network, because the UI has its own core. In exchange it uses more RAM (internal and PSRAM), and it verifies the server certificate with unreleased `embedded-tls` (details in `CLAUDE.md`).
+The Rust version is smaller, uses less PSRAM, redraws and uploads faster, and its UI never blocks on the network, because the UI has its own core. Its internal-RAM heap has less headroom than the C one, and it verifies the server certificate with unreleased `embedded-tls` (details in `CLAUDE.md`).
 
 ## Using it
 
