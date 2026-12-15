@@ -69,7 +69,9 @@ impl App {
         let scale = if n > 0 { qr_px / n } else { 0 };
         let card_w = pad + text_w + 8 + qr_px + 8 + pad;
         // the name is a one-line header over the full width; the details (left) and the QR (right, 4 px white border) sit below it
-        let body_h = (lines.len() as i32 * lh).max(qr_px + 8);
+        // the QR's white border is the card's own white, so only the modules take height: the card is as tall as the C one
+        let (text_h, qr_h) = (lines.len() as i32 * lh, n * scale);
+        let body_h = text_h.max(qr_h);
         let card_h = pad + lh + body_h + pad;
         let (x0, y0) = (4, self.h - card_h - 4);
         cv.rrect(x0, y0, card_w, card_h, 10.0, WHITE);
@@ -77,12 +79,14 @@ impl App {
         let name: String<40> = cv.fit(Weight::Regular, 14, name, card_w - 2 * pad);
         cv.text(x0 + pad, y0 + pad, Weight::Regular, 14, BLACK, &name);
         let body_y = y0 + pad + lh;
+        // details and QR are both bottom-aligned in the body, so their lower edges line up
+        let text_y = body_y + body_h - text_h;
         for (i, l) in lines.iter().enumerate() {
             let l: String<40> = cv.fit(Weight::Regular, 14, l, text_w);
-            cv.text(x0 + pad, body_y + i as i32 * lh, Weight::Regular, 14, INK, &l);
+            cv.text(x0 + pad, text_y + i as i32 * lh, Weight::Regular, 14, INK, &l);
         }
         if let Some(qr) = qr {
-            let (qx, qy) = (x0 + card_w - pad - 4 - (qr_px + n * scale) / 2, body_y + 4 + (qr_px - n * scale) / 2); // centred in the 140 px square, 4 px border
+            let (qx, qy) = (x0 + card_w - pad - 4 - (qr_px + n * scale) / 2, body_y + body_h - qr_h);
             for my in 0..n {
                 for mx in 0..n {
                     if qr.get_module(mx, my) {
