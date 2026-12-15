@@ -6,7 +6,7 @@ version      = "0.1.0"
 
 [[bin]]
 name = "aisfw"
-path = "./src/bin/main.rs"
+path = "./src/main.rs"
 
 [dependencies]
 esp-hal = { version = "~1.2.2", features = ["esp32s3", "log-04", "unstable"] }
@@ -50,19 +50,6 @@ esp-radio = { version = "1.0.0-beta.1", features = [
   "unstable",
   "wifi",
 ] }
-smoltcp = { version = "0.14.0", default-features = false, features = [
-  "log",
-  "medium-ethernet",
-  "multicast",
-  "proto-dhcpv4",
-  "proto-dns",
-  "proto-ipv4",
-  "socket-dns",
-  "socket-icmp",
-  "socket-raw",
-  "socket-tcp",
-  "socket-udp",
-] }
 
 critical-section = "1.2.0"
 static_cell      = "2.1.1"
@@ -84,7 +71,6 @@ esp-storage = { version = "0.10", features = ["esp32s3"] }
 heapless = "0.8"
 qrcodegen-no-heap = "1"
 libm = "0.2"
-embedded-storage = "0.3"
 embassy-futures = "0.1.2"
 allocator-api2 = { version = "0.3", default-features = false, features = ["alloc"] }
 

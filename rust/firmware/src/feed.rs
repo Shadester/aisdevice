@@ -1,15 +1,17 @@
 //! Open Waters AIS feed over TLS: a websocket (`/v1/stream`) plus a REST snapshot (`/v1/vessels`) every 10 minutes.
 //! Parsing lives in `aiscore::feed`; this file is only the transport.
-use alloc::{string::String, vec, vec::Vec};
+use alloc::{string::String, vec::Vec};
 
 use aiscore::{feed as parse, region::FEED, ships::ShipTable};
 use embassy_net::{dns::DnsQueryType, tcp::TcpSocket, Stack};
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, mutex::Mutex, signal::Signal};
 use embassy_time::{Duration, Instant, Timer};
-use embedded_io_async::{Read, Write};
+use embedded_io_async::Write;
 use embedded_tls::{webpki::CertVerifier, Aes128GcmSha256, Certificate, InsecureIgnoreDates, TlsConfig, TlsConnection, TlsContext};
-use log::{info, warn};
 
+use crate::status as stats;
+use crate::ws::{base64_16, read_exact, send_frame};
+use log::{info, warn};
 
 pub const HOST: &str = "ais.openwaters.io";
 /// Shared between the feed tasks and the UI.
@@ -18,24 +20,6 @@ pub static SHIPS: Mutex<CriticalSectionRawMutex, Option<ShipTable>> = Mutex::new
 /// Set once the first snapshot attempt is over: two TLS handshakes at the same time did not finish on this RAM budget.
 static FIRST_SNAPSHOT_DONE: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
-/// Health counters for `GET /status`: the serial log is not always readable.
-pub mod stats {
-    use core::sync::atomic::AtomicU32;
-    pub static WS_CONNECTS: AtomicU32 = AtomicU32::new(0);
-    pub static WS_EVENTS: AtomicU32 = AtomicU32::new(0);
-    /// seconds since boot + 1 of the last event (0 = never); no 64-bit atomics on Xtensa
-    pub static WS_LAST_S: AtomicU32 = AtomicU32::new(0);
-    /// last thing the websocket task did, as a short code (see `stream_task`)
-    pub static WS_STEP: AtomicU32 = AtomicU32::new(0);
-    pub static SNAP_OK: AtomicU32 = AtomicU32::new(0);
-    pub static SNAP_FAIL: AtomicU32 = AtomicU32::new(0);
-    pub static SNAP_LAST_S: AtomicU32 = AtomicU32::new(0);
-    pub static SNAP_VESSELS: AtomicU32 = AtomicU32::new(0);
-    pub static SNAP_STEP: AtomicU32 = AtomicU32::new(0);
-    /// duration of the last TLS handshake incl. certificate verification, ms
-    pub static TLS_MS: AtomicU32 = AtomicU32::new(0);
-    pub static TLS_FAIL: AtomicU32 = AtomicU32::new(0);
-}
 use core::sync::atomic::Ordering::Relaxed;
 
 const MSG_MAX: usize = 16 * 1024;
@@ -44,37 +28,6 @@ const SNAP_EVERY: Duration = Duration::from_secs(10 * 60);
 
 pub fn now_us() -> i64 {
     Instant::now().as_micros() as i64
-}
-
-/// The only trust anchor: Let's Encrypt's ECDSA root. Open Waters' chain is leaf <- YE1 <- Root YE <- ISRG Root X2.
-const ROOT: &[u8] = include_bytes!("../certs/isrg-root-x2.der");
-
-/// DNS + TCP + TLS 1.3 handshake with the server certificate chain and name verified against `ROOT`. Certificate dates are
-/// not checked: there is no clock yet (NTP would add one).
-macro_rules! open_tls {
-    ($stack:expr, $tls:ident) => {
-        let addr = *$stack.dns_query(HOST, DnsQueryType::A).await.map_err(|_| "dns")?.first().ok_or("dns empty")?;
-        info!("{HOST} = {addr}");
-        let mut tcp_rx = crate::mem::psram(4096);
-        let mut tcp_tx = crate::mem::psram(2048);
-        let mut socket = TcpSocket::new($stack, &mut tcp_rx, &mut tcp_tx);
-        socket.set_timeout(Some(Duration::from_secs(60)));
-        socket.connect((addr, 443)).await.map_err(|_| "tcp connect")?;
-        info!("tcp connected");
-        let mut read_buf = crate::mem::psram(16640);
-        let mut write_buf = crate::mem::psram(2048);
-        let config = TlsConfig::new().with_server_name(HOST);
-        let mut $tls = TlsConnection::<_, Aes128GcmSha256>::new(socket, &mut read_buf, &mut write_buf);
-        let verifier: CertVerifier<Aes128GcmSha256, InsecureIgnoreDates, 4096> = CertVerifier::new(Certificate::X509(ROOT));
-        let t0 = Instant::now();
-        $tls.open(TlsContext::new(&config, verifier)).await.map_err(|e| {
-            warn!("tls: {e:?}");
-            stats::TLS_FAIL.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-            "tls handshake"
-        })?;
-        info!("tls up, certificate verified ({} ms)", t0.elapsed().as_millis());
-        stats::TLS_MS.store(t0.elapsed().as_millis() as u32, core::sync::atomic::Ordering::Relaxed);
-    };
 }
 
 fn bbox() -> String {
@@ -87,28 +40,27 @@ fn bbox() -> String {
 pub async fn snapshot_task(stack: Stack<'static>) {
     stack.wait_config_up().await;
     let mut body = Vec::<u8>::with_capacity(SNAP_MAX);
-    let mut wait = SNAP_EVERY;
     loop {
         stats::SNAP_STEP.store(1, Relaxed); // fetching
-        match fetch_snapshot(stack, &mut body).await {
+        let wait = match fetch_snapshot(stack, &mut body).await {
             Ok(()) => {
                 stats::SNAP_STEP.store(2, Relaxed); // parsing
-                wait = SNAP_EVERY;
                 let json = core::str::from_utf8(&body).unwrap_or("");
-                let mut guard = SHIPS.lock().await;
+                let mut guard = crate::shared::lock(&SHIPS).await;
                 let n = parse::load_snapshot(guard.as_mut().unwrap(), json, aiscore::ships::STALE_US / 2, now_us());
                 info!("snapshot: {n} vessels ({} KB)", body.len() / 1024);
                 stats::SNAP_OK.fetch_add(1, Relaxed);
                 stats::SNAP_VESSELS.store(n as u32, Relaxed);
-                stats::SNAP_LAST_S.store((now_us() / 1_000_000) as u32 + 1, Relaxed);
+                stats::SNAP_LAST_S.store(stats::stamp(), Relaxed);
+                SNAP_EVERY
             }
             Err(e) => {
                 // without a snapshot only the ships that happen to broadcast show up: try again soon, not in 10 minutes
                 warn!("snapshot failed: {e}, retrying in 20 s");
                 stats::SNAP_FAIL.fetch_add(1, Relaxed);
-                wait = Duration::from_secs(20);
+                Duration::from_secs(20)
             }
-        }
+        };
         FIRST_SNAPSHOT_DONE.signal(());
         info!("heap: {} bytes free, {} used", esp_alloc::HEAP.free(), esp_alloc::HEAP.used());
         stats::SNAP_STEP.store(3, Relaxed); // sleeping
@@ -164,36 +116,8 @@ pub async fn stream_task(stack: Stack<'static>) {
     }
 }
 
-async fn read_exact<R: Read>(r: &mut R, mut buf: &mut [u8]) -> Result<(), &'static str> {
-    while !buf.is_empty() {
-        let n = r.read(buf).await.map_err(|_| "read")?;
-        if n == 0 {
-            return Err("eof");
-        }
-        buf = &mut buf[n..];
-    }
-    Ok(())
-}
-
-/// One masked client frame (text, pong, ...). Clients must mask; the key is random per frame.
-async fn send_frame<W: Write>(w: &mut W, opcode: u8, payload: &[u8], key: [u8; 4]) -> Result<(), &'static str> {
-    let mut frame = Vec::with_capacity(payload.len() + 8);
-    frame.push(0x80 | opcode);
-    match payload.len() {
-        n if n < 126 => frame.push(0x80 | n as u8),
-        n => {
-            frame.push(0x80 | 126);
-            frame.extend_from_slice(&(n as u16).to_be_bytes());
-        }
-    }
-    frame.extend_from_slice(&key);
-    frame.extend(payload.iter().enumerate().map(|(i, b)| b ^ key[i % 4]));
-    w.write_all(&frame).await.map_err(|_| "write")?;
-    w.flush().await.map_err(|_| "flush")
-}
-
 async fn stream(stack: Stack<'static>) -> Result<(), &'static str> {
-    let mut rng = esp_hal::rng::Rng::new();
+    let rng = esp_hal::rng::Rng::new();
     open_tls!(stack, tls);
     let key = b"aisdevice-ws-key"; // Sec-WebSocket-Key: any 16 bytes, base64; the server only echoes a hash
     let b64 = base64_16(key);
@@ -264,10 +188,10 @@ async fn stream(stack: Stack<'static>) -> Result<(), &'static str> {
                     oversized = true;
                 }
                 stats::WS_EVENTS.fetch_add(1, Relaxed);
-                stats::WS_LAST_S.store((now_us() / 1_000_000) as u32 + 1, Relaxed);
+                stats::WS_LAST_S.store(stats::stamp(), Relaxed);
                 if fin && opcode != 2 && !oversized {
                     if let Ok(text) = core::str::from_utf8(&msg) {
-                        let mut guard = SHIPS.lock().await;
+                        let mut guard = crate::shared::lock(&SHIPS).await;
                         match parse::handle_event(guard.as_mut().unwrap(), text, now_us()) {
                             parse::Handled::Other => info!("feed: {}", &text[..text.len().min(120)]),
                             parse::Handled::Bad => warn!("feed: bad json ({} bytes)", text.len()),
@@ -283,16 +207,3 @@ async fn stream(stack: Stack<'static>) -> Result<(), &'static str> {
     }
 }
 
-/// Base64 of exactly 16 bytes (the websocket key), no alloc.
-fn base64_16(input: &[u8; 16]) -> String {
-    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::new();
-    for c in input.chunks(3) {
-        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
-        out.push(T[(n >> 18) as usize & 63] as char);
-        out.push(T[(n >> 12) as usize & 63] as char);
-        out.push(if c.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
-        out.push(if c.len() > 2 { T[n as usize & 63] as char } else { '=' });
-    }
-    out
-}
