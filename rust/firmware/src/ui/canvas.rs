@@ -49,6 +49,17 @@ impl Canvas<'_> {
         let _ = out.push_str("...");
         out
     }
+    /// `s` split at a space into at most two lines of `max` px (like LVGL's label wrapping); the second is empty when `s` fits on one.
+    pub(super) fn wrap2(&mut self, wt: Weight, size: u8, s: &str, max: i32) -> (String<40>, String<40>) {
+        if self.text_w(wt, size, s) <= max {
+            return (self.fit(wt, size, s, max), String::new());
+        }
+        let cut = s.char_indices().filter(|&(i, c)| c == ' ' && self.text_w(wt, size, &s[..i]) <= max).map(|(i, _)| i).last();
+        match cut {
+            Some(i) => (self.fit(wt, size, &s[..i], max), self.fit(wt, size, s[i + 1..].trim_start(), max)),
+            None => (self.fit(wt, size, s, max), String::new()),
+        }
+    }
     /// Blue rounded button with a centred label; "+", "-" and "list" are drawn as shapes.
     pub(super) fn button(&mut self, x: i32, y: i32, w: i32, h: i32, label: &str) {
         self.rrect(x, y, w, h, 8.0, BLUE);

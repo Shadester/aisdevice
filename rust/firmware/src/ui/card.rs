@@ -60,26 +60,33 @@ impl App {
         } else {
             let _ = write!(url, "https://www.vesselfinder.com/?mmsi={}", s.mmsi);
         }
-        let mut temp = [0u8; Version::MAX.buffer_len()];
-        let mut out = [0u8; Version::MAX.buffer_len()];
-        let qr = QrCode::encode_text(&url, &mut temp, &mut out, QrCodeEcc::Low, Version::MIN, Version::new(8), None, true).ok();
-        let (n, scale) = qr.as_ref().map_or((0, 0), |q| (q.size(), qr_px / q.size().max(1)));
+        // Same code as the C card (LVGL's lv_qrcode): error correction M, the smallest version that fits, as many pixels per module as fit 140 px
+        let mut temp = [0u8; Version::new(10).buffer_len()];
+        let mut out = [0u8; Version::new(10).buffer_len()];
+        let min_v = (1..=10u8).find(|&v| QrCode::encode_text(&url, &mut temp, &mut out, QrCodeEcc::Medium, Version::new(v), Version::new(v), None, false).is_ok());
+        let qr = min_v.and_then(|v| QrCode::encode_text(&url, &mut temp, &mut out, QrCodeEcc::Medium, Version::new(v), Version::new(v), None, true).ok());
+        let n = qr.as_ref().map_or(0, |q| q.size());
+        let scale = if n > 0 { qr_px / n } else { 0 };
         let card_w = pad + text_w + 8 + qr_px + 8 + pad;
-        // the name is the first line, details follow; the QR sits on the right
-        let body_h = ((lines.len() as i32 + 1) * lh).max(qr_px + 8);
+        // the name comes first and wraps within the text column like in the C card; details follow; the QR sits on the right
+        let name: &str = if s.name.is_empty() { "(no name yet)" } else { &s.name };
+        let (name1, name2) = cv.wrap2(Weight::Regular, 14, name, text_w);
+        let name_lines = if name2.is_empty() { 1 } else { 2 };
+        let body_h = ((lines.len() as i32 + name_lines) * lh).max(qr_px + 8);
         let card_h = pad + body_h + pad;
         let (x0, y0) = (4, self.h - card_h - 4);
         cv.rrect(x0, y0, card_w, card_h, 10.0, WHITE);
-        let name: &str = if s.name.is_empty() { "(no name yet)" } else { &s.name };
-        let name: String<40> = cv.fit(Weight::Regular, 14, name, card_w - 2 * pad);
-        cv.text(x0 + pad, y0 + pad, Weight::Regular, 14, BLACK, &name);
-        let body_y = y0 + pad + lh;
+        cv.text(x0 + pad, y0 + pad, Weight::Regular, 14, BLACK, &name1);
+        if !name2.is_empty() {
+            cv.text(x0 + pad, y0 + pad + lh, Weight::Regular, 14, BLACK, &name2);
+        }
+        let body_y = y0 + pad + name_lines * lh;
         for (i, l) in lines.iter().enumerate() {
             let l: String<40> = cv.fit(Weight::Regular, 14, l, text_w);
             cv.text(x0 + pad, body_y + i as i32 * lh, Weight::Regular, 14, INK, &l);
         }
         if let Some(qr) = qr {
-            let (qx, qy) = (x0 + card_w - pad - 4 - (qr_px + n * scale) / 2, y0 + pad + 4 + (qr_px - n * scale) / 2); // centred in the 140 px square, 4 px white border
+            let (qx, qy) = (x0 + card_w - pad - 4 - (qr_px + n * scale) / 2, y0 + (card_h - n * scale) / 2); // centred in the 140 px square and vertically in the card
             for my in 0..n {
                 for mx in 0..n {
                     if qr.get_module(mx, my) {
