@@ -34,10 +34,10 @@ pub type Display = mipidsi::Display<
     mipidsi::NoResetPin,
 >;
 
-/// Bring up the panel (after `lcd_reset`): 40 MHz SPI, BGR, inverted colours, mirrored in x at rotation 0.
+/// Bring up the panel (after `lcd_reset`): 80 MHz SPI, BGR, inverted colours, mirrored in x at rotation 0.
 pub fn init_display(spi2: esp_hal::peripherals::SPI2<'static>, sck: esp_hal::peripherals::GPIO5<'static>, mosi: esp_hal::peripherals::GPIO1<'static>,
                     miso: esp_hal::peripherals::GPIO2<'static>, dc: esp_hal::peripherals::GPIO3<'static>) -> Display {
-    let spi = Spi::new(spi2, SpiConfig::default().with_frequency(Rate::from_mhz(40)).with_mode(Mode::_0))
+    let spi = Spi::new(spi2, SpiConfig::default().with_frequency(Rate::from_mhz(80)).with_mode(Mode::_0))
         .unwrap()
         .with_sck(sck)
         .with_mosi(mosi)
