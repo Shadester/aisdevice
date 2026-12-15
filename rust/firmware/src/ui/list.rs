@@ -8,8 +8,8 @@ impl App {
         cv.fill(0, 0, self.w, 52, PAGE_BG);
         cv.button(4, 6, 92, 40, "back");
         if !right.is_empty() {
-            let tw = cv.text_w(Weight::SemiBold, 16, right);
-            cv.text(self.w - 12 - tw, 17, Weight::SemiBold, 16, INK, right);
+            let tw = cv.text_w(Weight::Regular, 14, right);
+            cv.text(self.w - 12 - tw, 18, Weight::Regular, 14, INK, right);
         }
     }
 
@@ -30,16 +30,16 @@ impl App {
             cv.fill(0, y, self.w, ROW_H, if i % 2 == 1 { rgb565(0xEEF3F8) } else { WHITE });
             let mut sp: String<24> = String::new();
             let _ = write!(sp, "{:.1} kn  {:.0}\u{b0}", s.sog, s.cog);
-            let sw = cv.text_w(Weight::Regular, 15, &sp);
-            cv.text(self.w - 12 - sw, y + 10, Weight::Regular, 15, INK, &sp);
+            let sw = cv.text_w(Weight::Regular, 14, &sp);
+            cv.text(self.w - 12 - sw, y + 11, Weight::Regular, 14, INK, &sp);
             let mut name: String<24> = String::new();
             if s.name.is_empty() {
                 let _ = write!(name, "MMSI {}", s.mmsi);
             } else {
                 let _ = name.push_str(&s.name);
             }
-            let name: String<32> = cv.fit(Weight::SemiBold, 15, &name, self.w - 36 - sw);
-            cv.text(12, y + 10, Weight::SemiBold, 15, INK, &name);
+            let name: String<32> = cv.fit(Weight::Regular, 14, &name, self.w - 36 - sw);
+            cv.text(12, y + 11, Weight::Regular, 14, INK, &name);
         }
         self.draw_header(cv, &head);
     }

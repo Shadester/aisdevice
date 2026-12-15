@@ -1,6 +1,6 @@
 # Screenshots
 
-Taken from the running device over Wi-Fi with `tools/screenshot.sh`. The orientation is switched with the debug endpoint `GET /rotate?rot=0|1|2|3|auto` (both firmwares), so no turning of the board is needed. First the Rust firmware, then the ESP-IDF (C) one: same board, same data, so the differences are in the drawing (the Rust version has anti-aliased fonts, buttons and the card header).
+Taken from the running device over Wi-Fi with `tools/screenshot.sh`. The orientation is switched with the debug endpoint `GET /rotate?rot=0|1|2|3|auto` (both firmwares), so no turning of the board is needed. First the Rust firmware, then the ESP-IDF (C) one: same board, same data, so the differences are in the drawing (the Rust version has anti-aliased buttons and shapes; both use Montserrat at 14 px).
 
 ## Rust firmware
 

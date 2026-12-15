@@ -70,11 +70,11 @@ impl Canvas<'_> {
             "back" => {
                 self.line(x as f32 + 22.0, cy - 7.0, x as f32 + 15.0, cy, 2.8, WHITE);
                 self.line(x as f32 + 15.0, cy, x as f32 + 22.0, cy + 7.0, 2.8, WHITE);
-                self.text(x + 32, y + (h - 16) / 2, Weight::SemiBold, 16, WHITE, "Map");
+                self.text(x + 32, y + (h - 14) / 2, Weight::Regular, 14, WHITE, "Map");
             }
             _ => {
-                let tw = self.text_w(Weight::SemiBold, 16, label);
-                self.text(x + (w - tw) / 2, y + (h - 16) / 2, Weight::SemiBold, 16, WHITE, label);
+                let tw = self.text_w(Weight::Regular, 14, label);
+                self.text(x + (w - tw) / 2, y + (h - 14) / 2, Weight::Regular, 14, WHITE, label);
             }
         }
     }

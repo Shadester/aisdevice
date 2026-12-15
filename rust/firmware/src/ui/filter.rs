@@ -28,7 +28,7 @@ impl App {
             } else {
                 14
             };
-            cv.text(tx, y + 12, Weight::Regular, 16, INK, &label);
+            cv.text(tx, y + 13, Weight::Regular, 14, INK, &label);
             // switch
             let (sx, sy) = (self.w - 70, y + 8);
             cv.rrect(sx, sy, 52, 26, 13.0, if on { BLUE } else { rgb565(0xD5DBE1) });

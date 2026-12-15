@@ -51,7 +51,7 @@ impl App {
                 let _ = write!(l, "Heading {}\u{b0}", s.heading);
             });
         }
-        let (qr_px, pad, text_w, lh, head) = (140, 8, 140, 17, 26);
+        let (qr_px, pad, text_w, lh, head) = (140, 8, 140, 19, 26);
         // QR to the ship's VesselFinder details page (needs an IMO); ships without one fall back to the map on the MMSI
         let mut url: String<64> = String::new();
         if s.imo != 0 {
@@ -71,12 +71,12 @@ impl App {
         let (x0, y0) = (4, self.h - card_h - 4);
         cv.rrect(x0, y0, card_w, card_h, 10.0, WHITE);
         let name: &str = if s.name.is_empty() { "(no name yet)" } else { &s.name };
-        let name: String<40> = cv.fit(Weight::SemiBold, 16, name, card_w - 2 * pad);
-        cv.text(x0 + pad, y0 + pad, Weight::SemiBold, 16, BLACK, &name);
+        let name: String<40> = cv.fit(Weight::Regular, 14, name, card_w - 2 * pad);
+        cv.text(x0 + pad, y0 + pad, Weight::Regular, 14, BLACK, &name);
         let body_y = y0 + pad + head;
         for (i, l) in lines.iter().enumerate() {
-            let l: String<40> = cv.fit(Weight::Regular, 13, l, text_w);
-            cv.text(x0 + pad, body_y + i as i32 * lh, Weight::Regular, 13, INK, &l);
+            let l: String<40> = cv.fit(Weight::Regular, 14, l, text_w);
+            cv.text(x0 + pad, body_y + i as i32 * lh, Weight::Regular, 14, INK, &l);
         }
         if let Some(qr) = qr {
             let qx = x0 + card_w - pad - n * scale - 4; // right-aligned, modules level with the first detail line

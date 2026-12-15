@@ -1,4 +1,4 @@
-//! Anti-aliased text: Montserrat (SIL OFL, `fonts/OFL.txt`) pre-rendered by build.rs at the sizes the UI uses, blended into
+//! Anti-aliased text: Montserrat (SIL OFL, `fonts/OFL.txt`) pre-rendered by build.rs at 14 px (the size LVGL's default font has in the C firmware), blended into
 //! the RGB565 frame. No allocation and no font parsing on the device.
 use aiscore::aa::blend;
 
@@ -25,7 +25,6 @@ include!(concat!(env!("OUT_DIR"), "/glyphs.rs"));
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Weight {
     Regular = 0,
-    SemiBold = 1,
 }
 
 /// Kept as a type so the UI code does not care where glyphs come from.

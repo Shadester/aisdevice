@@ -50,9 +50,9 @@ impl App {
         } else {
             let _ = write!(st, "{} ships  {:.1}x", self.total, zoom);
         }
-        let tw = cv.text_w(Weight::SemiBold, 15, &st);
+        let tw = cv.text_w(Weight::Regular, 14, &st);
         cv.rrect(4, 4, tw + 16, 26, 6.0, WHITE);
-        cv.text(12, 9, Weight::SemiBold, 15, INK, &st);
+        cv.text(12, 10, Weight::Regular, 14, INK, &st);
         // buttons: zoom in, zoom out, list
         let bx = self.w - 52;
         cv.button(bx, 8, 44, 44, "+");
